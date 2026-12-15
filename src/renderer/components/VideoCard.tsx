@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Bookmark, Check, Download, RotateCcw } from 'lucide-react';
 import type { DownloadSummary, VideoCard as VideoCardData } from '../../shared/ipc';
 import { useTelemetryStore } from '../stores/telemetry-store';
@@ -34,6 +34,17 @@ export const VideoCard = React.memo(function VideoCard({
 }: VideoCardProps): React.ReactElement {
   const telemetry = useTelemetryStore((s) => (download ? s.jobs[download.id] : undefined));
   const displayTitle = stripCodeFromTitle(item.title, item.code);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const [imgLoaded, setImgLoaded] = useState(false);
+
+  useEffect(() => {
+    const el = imgRef.current;
+    if (el && el.complete && el.naturalWidth > 0) {
+      setImgLoaded(true);
+    } else {
+      setImgLoaded(false);
+    }
+  }, [item.thumbnail]);
 
   const renderDownloadControl = () => {
     if (!onDownload) return null;
@@ -48,17 +59,12 @@ export const VideoCard = React.memo(function VideoCard({
             e.stopPropagation();
             onDownload(item);
           }}
+          className="btn-base btn-outline"
           style={{
-            width: 26,
-            height: 26,
-            borderRadius: 6,
-            border: '1px solid #2a3142',
-            background: '#1b2232',
-            color: '#93c5fd',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            cursor: 'pointer',
+            width: 30,
+            height: 30,
+            padding: 0,
+            borderRadius: 9999,
             flexShrink: 0,
           }}
         >
@@ -71,19 +77,8 @@ export const VideoCard = React.memo(function VideoCard({
       return (
         <span
           title="Downloaded"
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 4,
-            padding: '3px 8px',
-            borderRadius: 999,
-            background: 'rgba(16, 185, 129, 0.16)',
-            border: '1px solid rgba(16, 185, 129, 0.4)',
-            color: '#34d399',
-            fontSize: 11,
-            fontWeight: 600,
-            flexShrink: 0,
-          }}
+          className="pill-base pill-success"
+          style={{ padding: '4px 10px', fontWeight: 600, flexShrink: 0 }}
         >
           <Check size={11} />
           <span>Done</span>
@@ -100,16 +95,10 @@ export const VideoCard = React.memo(function VideoCard({
             e.stopPropagation();
             onDownload(item);
           }}
+          className="pill-base pill-error"
           style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 4,
-            padding: '3px 8px',
-            borderRadius: 999,
-            background: 'rgba(239, 68, 68, 0.16)',
-            border: '1px solid rgba(239, 68, 68, 0.4)',
-            color: '#f87171',
-            fontSize: 11,
+            padding: '4px 10px',
+            border: 'none',
             fontWeight: 600,
             cursor: 'pointer',
             flexShrink: 0,
@@ -160,17 +149,11 @@ export const VideoCard = React.memo(function VideoCard({
           e.stopPropagation();
           onCancelDownload?.(download);
         }}
+        className={`pill-base ${isPaused ? 'pill-warning' : 'pill-info'}`}
         style={{
           position: 'relative',
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: 5,
-          padding: '3px 8px',
-          borderRadius: 999,
-          background: isPaused ? 'rgba(234, 179, 8, 0.14)' : 'rgba(37, 99, 235, 0.16)',
-          border: isPaused ? '1px solid rgba(234, 179, 8, 0.4)' : '1px solid rgba(59, 130, 246, 0.45)',
-          color: isPaused ? '#fde047' : '#93c5fd',
-          fontSize: 11,
+          padding: '4px 10px',
+          border: 'none',
           fontWeight: 600,
           fontVariantNumeric: 'tabular-nums',
           overflow: 'hidden',
@@ -186,7 +169,7 @@ export const VideoCard = React.memo(function VideoCard({
               left: 0,
               bottom: 0,
               width: `${clampedPct}%`,
-              background: isPaused ? 'rgba(234, 179, 8, 0.22)' : 'rgba(59, 130, 246, 0.28)',
+              background: isPaused ? 'rgba(217, 119, 6, 0.22)' : 'rgba(63, 91, 221, 0.22)',
               transition: 'width 150ms linear',
               pointerEvents: 'none',
             }}
@@ -202,15 +185,14 @@ export const VideoCard = React.memo(function VideoCard({
     <article
       data-video-card="true"
       onClick={() => onOpen(item)}
+      className="card-theme smooth-corners"
       style={{
         display: 'flex',
         flexDirection: 'column',
-        background: '#161922',
-        border: '1px solid #232836',
-        borderRadius: 10,
-        overflow: 'hidden',
+        padding: 10,
+        borderRadius: 24,
         cursor: 'pointer',
-        transition: 'border-color 120ms ease',
+        transition: 'border-color 150ms ease-out',
       }}
     >
       <div
@@ -218,21 +200,27 @@ export const VideoCard = React.memo(function VideoCard({
           position: 'relative',
           width: '100%',
           aspectRatio: '16 / 9',
-          background: '#0b0d12',
+          borderRadius: 14,
+          background: 'rgba(11, 11, 15, 0.14)',
           overflow: 'hidden',
         }}
       >
         {item.thumbnail ? (
           <img
+            ref={imgRef}
             src={item.thumbnail}
             alt={item.title}
             loading="lazy"
             decoding="async"
+            onLoad={() => setImgLoaded(true)}
+            onError={() => setImgLoaded(true)}
             style={{
               width: '100%',
               height: '100%',
               objectFit: 'cover',
               display: 'block',
+              opacity: imgLoaded ? 1 : 0,
+              transition: 'opacity 180ms ease-out',
             }}
           />
         ) : (
@@ -243,8 +231,9 @@ export const VideoCard = React.memo(function VideoCard({
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              color: '#4b5563',
+              color: 'var(--text-muted)',
               fontSize: 12,
+              fontWeight: 500,
             }}
           >
             No Preview
@@ -257,11 +246,13 @@ export const VideoCard = React.memo(function VideoCard({
               position: 'absolute',
               bottom: 8,
               right: 8,
-              padding: '2px 6px',
-              borderRadius: 4,
-              background: 'rgba(0, 0, 0, 0.78)',
-              color: '#f3f4f6',
+              padding: '3px 8px',
+              borderRadius: 9999,
+              background: 'rgba(11, 11, 15, 0.72)',
+              backdropFilter: 'blur(8px)',
+              color: '#ffffff',
               fontSize: 11,
+              fontWeight: 600,
               fontVariantNumeric: 'tabular-nums',
             }}
           >
@@ -270,34 +261,29 @@ export const VideoCard = React.memo(function VideoCard({
         )}
       </div>
 
-      <div style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <div style={{ padding: '10px 6px 4px', display: 'flex', flexDirection: 'column', gap: 10 }}>
         <div
           title={item.title}
           style={{
-            fontSize: 13,
-            fontWeight: 500,
-            color: '#e5e7eb',
-            lineHeight: 1.35,
+            fontSize: 13.5,
+            fontWeight: 600,
+            color: 'var(--text-primary)',
+            lineHeight: 1.38,
             display: '-webkit-box',
             WebkitLineClamp: 2,
             WebkitBoxOrient: 'vertical',
             overflow: 'hidden',
-            minHeight: 35,
+            minHeight: 37,
           }}
         >
           {item.code && (
             <span
+              className="pill-base pill-info"
               style={{
-                display: 'inline-block',
-                padding: '1px 6px',
+                padding: '1px 7px',
                 marginRight: 6,
-                borderRadius: 4,
-                background: 'rgba(37, 99, 235, 0.25)',
-                border: '1px solid rgba(59, 130, 246, 0.45)',
-                color: '#93c5fd',
                 fontSize: 11,
                 fontWeight: 600,
-                lineHeight: 1.3,
                 verticalAlign: 'middle',
               }}
             >
@@ -311,15 +297,9 @@ export const VideoCard = React.memo(function VideoCard({
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
             {showPlatform && item.site_name && (
               <span
+                className="pill-base pill-light"
                 style={{
-                  padding: '2px 7px',
-                  borderRadius: 999,
-                  background: '#1f2637',
-                  border: '1px solid #2c354b',
-                  color: '#cbd5e1',
                   fontSize: 11,
-                  fontWeight: 500,
-                  whiteSpace: 'nowrap',
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                 }}
@@ -339,17 +319,17 @@ export const VideoCard = React.memo(function VideoCard({
                 e.stopPropagation();
                 onToggleBookmark(item);
               }}
+              className={bookmarked ? 'pill-base pill-warning' : 'btn-base btn-outline'}
               style={{
-                width: 26,
-                height: 26,
-                borderRadius: 6,
-                border: bookmarked ? '1px solid rgba(234, 179, 8, 0.5)' : '1px solid #2a3142',
-                background: bookmarked ? 'rgba(234, 179, 8, 0.2)' : '#1b2232',
-                color: bookmarked ? '#facc15' : '#9ca3af',
+                width: 30,
+                height: 30,
+                padding: 0,
+                borderRadius: 9999,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
                 cursor: 'pointer',
+                border: bookmarked ? 'none' : undefined,
               }}
             >
               <Bookmark size={13} fill={bookmarked ? 'currentColor' : 'none'} />

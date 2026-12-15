@@ -15,6 +15,7 @@ import type {
   SearchResult,
   SidecarStatus,
   SiteInfo,
+  SiteProbeResult,
   VideoCard,
 } from '../shared/ipc';
 import { runLegacyMigration } from './db/legacy-import';
@@ -121,20 +122,39 @@ async function runWithCfRetry<T>(
 }
 
 function createMainWindow(whenReadyMs: number): BrowserWindow {
+  const isMac = process.platform === 'darwin';
   const win = new BrowserWindow({
-    width: 1280,
-    height: 840,
+    width: 1320,
+    height: 860,
     minWidth: 960,
     minHeight: 620,
     show: false,
-    backgroundColor: '#0f1115',
     title: 'Surfer',
+    ...(isMac
+      ? {
+          titleBarStyle: 'hiddenInset' as const,
+          trafficLightPosition: { x: 18, y: 18 },
+          vibrancy: 'under-window' as const,
+          visualEffectState: 'active' as const,
+          backgroundColor: '#00000000',
+        }
+      : {
+          frame: false,
+          backgroundColor: '#02030f',
+        }),
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
     },
+  });
+
+  win.on('maximize', () => {
+    win.webContents.send('window:maximizedChanged', true);
+  });
+  win.on('unmaximize', () => {
+    win.webContents.send('window:maximizedChanged', false);
   });
 
   win.once('ready-to-show', () => {
@@ -157,6 +177,23 @@ function createMainWindow(whenReadyMs: number): BrowserWindow {
 }
 
 function registerIpcHandlers(): void {
+  ipcMain.handle('window:minimize', () => {
+    mainWindow?.minimize();
+  });
+  ipcMain.handle('window:toggleMaximize', () => {
+    if (!mainWindow) return false;
+    if (mainWindow.isMaximized()) {
+      mainWindow.unmaximize();
+      return false;
+    }
+    mainWindow.maximize();
+    return true;
+  });
+  ipcMain.handle('window:close', () => {
+    mainWindow?.close();
+  });
+  ipcMain.handle('window:isMaximized', () => Boolean(mainWindow?.isMaximized()));
+
   ipcMain.handle('app:getInitialState', (): InitialStatePayload => {
     return {
       bookmarks: getCachedBookmarks(50),
@@ -218,6 +255,49 @@ function registerIpcHandlers(): void {
     return res.categories;
   });
 
+  ipcMain.handle('sites:probe', async (_event, site: string): Promise<SiteProbeResult> => {
+    if (!supervisor?.getWsClient().isConnected()) {
+      const meta = DEFAULT_SITES.find((s) => s.key === site);
+      return {
+        site,
+        name: meta?.name ?? site,
+        available: false,
+        status: 'error',
+        reason: 'Sidecar not ready',
+      };
+    }
+    try {
+      const res = await supervisor.getWsClient().sendCommand<SiteProbeResult>(
+        {
+          cmd: 'sites.probe',
+          site,
+          timeout: 7.0,
+        },
+        12_000
+      );
+      if (res.available && res.browseResult) {
+        setBrowseCache(`${site}:default:1`, res.browseResult, 5 * 60 * 1000);
+        return {
+          ...res,
+          browseResult: {
+            ...res.browseResult,
+            items: res.browseResult.items.map((item) => mapCardThumb(item, site)),
+          },
+        };
+      }
+      return res;
+    } catch (err) {
+      const meta = DEFAULT_SITES.find((s) => s.key === site);
+      return {
+        site,
+        name: meta?.name ?? site,
+        available: false,
+        status: 'error',
+        reason: err instanceof Error ? err.message : String(err),
+      };
+    }
+  });
+
   ipcMain.handle(
     'browse:getCached',
     (_event, args: { site: string; url: string; page: number }): BrowseResult | null => {
@@ -226,6 +306,7 @@ function registerIpcHandlers(): void {
       if (!cached) return null;
       return {
         ...cached.result,
+        isStale: cached.isStale,
         items: cached.result.items.map((item) => mapCardThumb(item, args.site)),
       };
     }

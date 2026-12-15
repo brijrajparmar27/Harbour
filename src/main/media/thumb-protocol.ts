@@ -3,13 +3,14 @@ import fs from 'fs';
 import path from 'path';
 import { pathToFileURL } from 'url';
 import { net, protocol } from 'electron';
+import { deleteThumbIndex, loadThumbIndex, upsertThumbIndex } from '../db/repositories';
 
 const EXTENSIONS = ['.webp', '.jpg', '.png'] as const;
 type ThumbExt = (typeof EXTENSIONS)[number];
 
 const MAX_THUMB_BYTES = 500 * 1024;
 const MAX_CACHE_BYTES = 500 * 1024 * 1024;
-const MAX_CONCURRENT_FETCHES = 8;
+const MAX_CONCURRENT_FETCHES = 12;
 
 export interface ThumbBackend {
   getPort: () => number | null;
@@ -83,6 +84,11 @@ export class ThumbCacheManager {
     this.cacheDir = path.join(userDataPath, 'thumbs');
     this.backend = backend;
     fs.mkdirSync(this.cacheDir, { recursive: true });
+    for (const row of loadThumbIndex()) {
+      if (EXTENSIONS.includes(row.ext as ThumbExt)) {
+        this.extMap.set(row.hash, row.ext as ThumbExt);
+      }
+    }
   }
 
   getFilePath(hash: string, ext: ThumbExt): string {
@@ -98,20 +104,25 @@ export class ThumbCacheManager {
         return candidate;
       } catch {
         this.extMap.delete(hash);
+        deleteThumbIndex([hash]);
       }
     }
 
-    for (const ext of EXTENSIONS) {
-      const candidate = this.getFilePath(hash, ext);
-      try {
-        await fs.promises.access(candidate, fs.constants.R_OK);
-        this.extMap.set(hash, ext);
-        return candidate;
-      } catch {
-        // Probe next extension via fs.promises.access (no readdir scans).
-      }
+    // Fallback for legacy thumbnails cached before thumb_index existed: probe in parallel.
+    try {
+      const found = await Promise.any(
+        EXTENSIONS.map(async (ext) => {
+          const candidate = this.getFilePath(hash, ext);
+          await fs.promises.access(candidate, fs.constants.R_OK);
+          return { ext, candidate };
+        })
+      );
+      this.extMap.set(hash, found.ext);
+      upsertThumbIndex(hash, found.ext);
+      return found.candidate;
+    } catch {
+      return null;
     }
-    return null;
   }
 
   async handleRequest(request: Request): Promise<Response> {
@@ -264,6 +275,7 @@ export class ThumbCacheManager {
       await fs.promises.writeFile(tmpPath, Buffer.from(arrBuf));
       await fs.promises.rename(tmpPath, finalPath);
       this.extMap.set(hash, ext);
+      upsertThumbIndex(hash, ext);
 
       this.writesSinceEvict += 1;
       if (this.writesSinceEvict >= 50) {
@@ -360,15 +372,20 @@ export class ThumbCacheManager {
 
       files.sort((a, b) => a.mtimeMs - b.mtimeMs);
       const targetBytes = Math.floor(MAX_CACHE_BYTES * 0.85);
+      const evictedHashes: string[] = [];
       for (const f of files) {
         if (totalSize <= targetBytes) break;
         try {
           await fs.promises.unlink(f.filePath);
           this.extMap.delete(f.hash);
+          evictedHashes.push(f.hash);
           totalSize -= f.size;
         } catch {
           // Ignore unlink errors
         }
+      }
+      if (evictedHashes.length > 0) {
+        deleteThumbIndex(evictedHashes);
       }
     } catch {
       // Best-effort eviction

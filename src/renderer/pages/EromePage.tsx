@@ -553,14 +553,14 @@ const AlbumFeedCard = React.memo(function AlbumFeedCard({
   return (
     <div
       onClick={() => onOpen(card.url)}
+      className="card-theme smooth-corners"
       style={{
         display: 'flex',
         flexDirection: 'column',
-        background: '#161922',
-        border: '1px solid #232836',
-        borderRadius: 10,
-        overflow: 'hidden',
+        padding: 10,
+        borderRadius: 24,
         cursor: 'pointer',
+        transition: 'border-color 150ms ease-out',
       }}
     >
       <div
@@ -568,7 +568,8 @@ const AlbumFeedCard = React.memo(function AlbumFeedCard({
           position: 'relative',
           width: '100%',
           aspectRatio: '16 / 10',
-          background: '#0b0d12',
+          borderRadius: 14,
+          background: 'rgba(11, 11, 15, 0.14)',
           overflow: 'hidden',
           display: 'flex',
           alignItems: 'center',
@@ -632,10 +633,10 @@ const AlbumFeedCard = React.memo(function AlbumFeedCard({
         <div
           title={card.title}
           style={{
-            fontSize: 13,
+            fontSize: 13.5,
             fontWeight: 600,
-            color: '#f3f4f6',
-            lineHeight: 1.35,
+            color: 'var(--text-primary)',
+            lineHeight: 1.38,
             display: '-webkit-box',
             WebkitLineClamp: 2,
             WebkitBoxOrient: 'vertical',
@@ -648,8 +649,8 @@ const AlbumFeedCard = React.memo(function AlbumFeedCard({
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
           <span
             style={{
-              fontSize: 11.5,
-              color: '#9ca3af',
+              fontSize: 12,
+              color: 'var(--text-secondary)',
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
@@ -1093,27 +1094,31 @@ export function EromePage({
       {/* VIEW 1: FEED (Trending albums by default + Search + Bulk Download button) */}
       {viewMode === 'feed' && (
         <>
-          <form onSubmit={handleSearchSubmit} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <form
+            onSubmit={handleSearchSubmit}
+            className="card-theme smooth-corners"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 10,
+              padding: '10px 12px',
+              borderRadius: 20,
+            }}
+          >
             <div style={{ position: 'relative', flex: 1, display: 'flex', alignItems: 'center' }}>
               <Search
                 size={15}
-                style={{ position: 'absolute', left: 11, color: '#6b7280', pointerEvents: 'none' }}
+                style={{ position: 'absolute', left: 14, color: 'var(--text-muted)', pointerEvents: 'none' }}
               />
               <input
                 type="text"
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
                 placeholder="Search trending Erome albums, or paste an album / profile URL…"
+                className="input-theme"
                 style={{
-                  width: '100%',
-                  height: 36,
-                  padding: '0 32px 0 34px',
-                  borderRadius: 8,
-                  border: '1px solid #262c3d',
-                  background: '#161922',
-                  color: '#fff',
-                  fontSize: 13,
-                  outline: 'none',
+                  height: 40,
+                  padding: '0 36px 0 38px',
                 }}
               />
               {searchInput && (

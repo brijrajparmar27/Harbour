@@ -174,16 +174,26 @@ export const AlbumDownloadRow = React.memo(function AlbumDownloadRow({
     }
   };
 
+  const statePillClass =
+    stats.overallState === 'completed'
+      ? 'pill-success'
+      : stats.overallState === 'failed'
+        ? 'pill-error'
+        : stats.overallState === 'paused'
+          ? 'pill-warning'
+          : stats.overallState === 'downloading'
+            ? 'pill-info'
+            : 'pill-light';
+
   return (
     <div
+      className="card-theme smooth-corners"
       style={{
         display: 'flex',
         flexDirection: 'column',
-        gap: 8,
-        padding: '12px 14px',
-        background: '#161922',
-        border: '1px solid #262e42',
-        borderRadius: 10,
+        gap: 10,
+        padding: '14px 18px',
+        borderRadius: 20,
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
@@ -192,47 +202,23 @@ export const AlbumDownloadRow = React.memo(function AlbumDownloadRow({
             type="button"
             title={expanded ? 'Collapse files' : 'Expand files'}
             onClick={() => setExpanded((e) => !e)}
+            className="btn-base btn-outline"
             style={{
-              width: 24,
-              height: 24,
-              borderRadius: 6,
-              border: '1px solid #2a3144',
-              background: '#1b202d',
-              color: '#cbd5e1',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              cursor: 'pointer',
+              width: 28,
+              height: 28,
+              padding: 0,
+              borderRadius: 9999,
               flexShrink: 0,
             }}
           >
             {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
           </button>
 
-          <span
-            style={{
-              padding: '2px 7px',
-              borderRadius: 5,
-              background: '#2a1f3d',
-              color: '#d8b4fe',
-              fontSize: 11,
-              fontWeight: 600,
-              flexShrink: 0,
-            }}
-          >
+          <span className="pill-base pill-info" style={{ fontSize: 11, fontWeight: 600 }}>
             Erome Album
           </span>
 
-          <span
-            style={{
-              padding: '2px 7px',
-              borderRadius: 5,
-              background: '#1e293b',
-              color: '#cbd5e1',
-              fontSize: 10.5,
-              flexShrink: 0,
-            }}
-          >
+          <span className="pill-base pill-light font-metric" style={{ fontSize: 11 }}>
             {jobs.length} files
           </span>
 
@@ -242,7 +228,7 @@ export const AlbumDownloadRow = React.memo(function AlbumDownloadRow({
             style={{
               fontSize: 13.5,
               fontWeight: 600,
-              color: '#f3f4f6',
+              color: 'var(--text-primary)',
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
@@ -253,34 +239,24 @@ export const AlbumDownloadRow = React.memo(function AlbumDownloadRow({
           </span>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-          <span
-            style={{
-              padding: '2px 8px',
-              borderRadius: 999,
-              background: `${STATE_COLORS[stats.overallState] ?? '#64748b'}22`,
-              color: STATE_COLORS[stats.overallState] ?? '#cbd5e1',
-              fontSize: 11.5,
-              fontWeight: 600,
-              textTransform: 'capitalize',
-            }}
-          >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+          <span className={`pill-base ${statePillClass}`} style={{ textTransform: 'capitalize', fontWeight: 600 }}>
             {stats.overallState}
           </span>
 
           {canPause && (
-            <button type="button" title="Pause Album" onClick={handlePauseAlbum} style={iconBtnStyle}>
-              <Pause size={14} />
+            <button type="button" title="Pause Album" onClick={handlePauseAlbum} className="btn-base btn-outline" style={iconBtnStyle}>
+              <Pause size={13} />
             </button>
           )}
           {canResume && (
-            <button type="button" title="Resume Album" onClick={handleResumeAlbum} style={iconBtnStyle}>
-              <Play size={14} />
+            <button type="button" title="Resume Album" onClick={handleResumeAlbum} className="btn-base btn-outline" style={iconBtnStyle}>
+              <Play size={13} />
             </button>
           )}
           {canRetry && (
-            <button type="button" title="Retry Failed Files" onClick={handleResumeAlbum} style={iconBtnStyle}>
-              <RotateCcw size={14} />
+            <button type="button" title="Retry Failed Files" onClick={handleResumeAlbum} className="btn-base btn-outline" style={iconBtnStyle}>
+              <RotateCcw size={13} />
             </button>
           )}
           {(stats.firstCompletedOutput || destDir) && (
@@ -288,14 +264,15 @@ export const AlbumDownloadRow = React.memo(function AlbumDownloadRow({
               type="button"
               title="Open Album Folder"
               onClick={() => onOpenFolder(stats.firstCompletedOutput || destDir)}
+              className="btn-base btn-outline"
               style={iconBtnStyle}
             >
-              <FolderOpen size={14} />
+              <FolderOpen size={13} />
             </button>
           )}
           {canCancel && (
-            <button type="button" title="Cancel Album" onClick={handleCancelAlbum} style={iconBtnStyle}>
-              <X size={14} />
+            <button type="button" title="Cancel Album" onClick={handleCancelAlbum} className="btn-base btn-outline" style={iconBtnStyle}>
+              <X size={13} />
             </button>
           )}
         </div>
@@ -305,8 +282,8 @@ export const AlbumDownloadRow = React.memo(function AlbumDownloadRow({
         style={{
           width: '100%',
           height: 6,
-          borderRadius: 999,
-          background: '#0b0d12',
+          borderRadius: 9999,
+          background: 'var(--border-hairline)',
           overflow: 'hidden',
         }}
       >
@@ -314,20 +291,21 @@ export const AlbumDownloadRow = React.memo(function AlbumDownloadRow({
           style={{
             width: `${stats.percent}%`,
             height: '100%',
-            background: STATE_COLORS[stats.overallState] ?? '#3b82f6',
-            transition: 'width 90ms linear',
+            borderRadius: 9999,
+            background: STATE_COLORS[stats.overallState] ?? 'var(--accent-cobalt)',
+            transition: 'width 120ms linear',
           }}
         />
       </div>
 
       <div
+        className="font-metric"
         style={{
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          fontSize: 11.5,
-          color: '#9ca3af',
-          fontVariantNumeric: 'tabular-nums',
+          fontSize: 12,
+          color: 'var(--text-secondary)',
         }}
       >
         <span>
@@ -349,11 +327,11 @@ export const AlbumDownloadRow = React.memo(function AlbumDownloadRow({
         <div
           style={{
             marginTop: 4,
-            paddingTop: 8,
-            borderTop: '1px solid #202534',
+            paddingTop: 10,
+            borderTop: '1px solid var(--border-hairline)',
             display: 'flex',
             flexDirection: 'column',
-            gap: 6,
+            gap: 8,
           }}
         >
           {jobs.map((job) => (
@@ -373,14 +351,8 @@ export const AlbumDownloadRow = React.memo(function AlbumDownloadRow({
 });
 
 const iconBtnStyle: React.CSSProperties = {
-  width: 28,
-  height: 28,
-  borderRadius: 6,
-  border: '1px solid #2a3144',
-  background: '#1b202d',
-  color: '#e5e7eb',
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  cursor: 'pointer',
+  width: 30,
+  height: 30,
+  padding: 0,
+  borderRadius: 9999,
 };

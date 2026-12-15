@@ -64,6 +64,7 @@ export type SidecarCommand =
   | { id: string; cmd: 'ping' }
   | { id: string; cmd: 'sites.list' }
   | { id: string; cmd: 'sites.categories'; site: string }
+  | { id: string; cmd: 'sites.probe'; site: string; timeout?: number }
   | { id: string; cmd: 'browse'; site: string; url: string; page: number }
   | { id: string; cmd: 'search'; site: string; query: string; page: number }
   | { id: string; cmd: 'metadata'; url: string }

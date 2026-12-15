@@ -27,7 +27,7 @@ from sites.crawler_utils import (
     site_key_from_url,
 )
 from sites.metadata_fetcher import fetch_metadata
-from sites.registry import SITE_META, browse_site, get_categories, search_site
+from sites.registry import SITE_META, browse_site, get_categories, probe_site, search_site
 
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
@@ -137,6 +137,11 @@ async def _handle_ws_command(ws: web.WebSocketResponse, payload: Dict[str, Any])
         elif cmd == "sites.categories":
             site = str(payload.get("site") or "")
             await _send_ok({"site": site, "categories": get_categories(site)})
+        elif cmd == "sites.probe":
+            site = str(payload.get("site") or "")
+            timeout = float(payload.get("timeout") or 7.0)
+            data = await probe_site(site, timeout=timeout)
+            await _send_ok(data)
         elif cmd == "browse":
             site = str(payload.get("site") or "")
             url = str(payload.get("url") or "")

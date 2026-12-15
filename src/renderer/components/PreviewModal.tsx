@@ -211,9 +211,10 @@ export function PreviewModal({
       style={{
         position: 'fixed',
         inset: 0,
-        zIndex: 1000,
-        background: 'rgba(8, 10, 14, 0.82)',
-        backdropFilter: 'blur(4px)',
+        zIndex: 99950,
+        background: 'rgba(2, 3, 15, 0.55)',
+        backdropFilter: 'blur(8px)',
+        WebkitBackdropFilter: 'blur(8px)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -222,15 +223,12 @@ export function PreviewModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
+        className="modal-surface smooth-corners"
         style={{
           width: 'min(960px, 100%)',
-          background: '#13161e',
-          border: '1px solid #262c3d',
-          borderRadius: 12,
           overflow: 'hidden',
           display: 'flex',
           flexDirection: 'column',
-          boxShadow: '0 24px 64px rgba(0,0,0,0.6)',
         }}
       >
         <div
@@ -239,15 +237,15 @@ export function PreviewModal({
             alignItems: 'center',
             justifyContent: 'space-between',
             gap: 12,
-            padding: '12px 16px',
-            borderBottom: '1px solid #202534',
+            padding: '14px 20px',
+            borderBottom: '1px solid var(--border-hairline)',
           }}
         >
           <div style={{ minWidth: 0 }}>
-            <div style={{ fontSize: 14.5, fontWeight: 600, color: '#f3f4f6', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {video.title}
             </div>
-            <div style={{ fontSize: 12, color: '#9ca3af', marginTop: 2 }}>
+            <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 2 }}>
               {video.site_name}
               {video.code ? ` • ${video.code}` : ''}
               {video.duration ? ` • ${video.duration}` : ''}
@@ -258,17 +256,12 @@ export function PreviewModal({
             type="button"
             onClick={onClose}
             aria-label="Close preview"
+            className="btn-base btn-outline"
             style={{
-              width: 30,
-              height: 30,
-              borderRadius: 7,
-              border: '1px solid #262c3d',
-              background: '#161922',
-              color: '#9ca3af',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              cursor: 'pointer',
+              width: 34,
+              height: 34,
+              padding: 0,
+              borderRadius: 9999,
               flexShrink: 0,
             }}
           >
@@ -325,9 +318,9 @@ export function PreviewModal({
                 flexDirection: 'column',
                 alignItems: 'center',
                 justifyContent: 'center',
-                gap: 10,
+                gap: 12,
                 background: 'rgba(5, 6, 8, 0.85)',
-                color: '#f87171',
+                color: '#fda29b',
                 fontSize: 13,
                 padding: 20,
                 textAlign: 'center',
@@ -338,7 +331,8 @@ export function PreviewModal({
                 <button
                   type="button"
                   onClick={() => void handleOpenExternal()}
-                  style={actionBtnStyle('#2563eb')}
+                  className="btn-base btn-primary"
+                  style={{ height: 38, padding: '0 16px', fontSize: 13 }}
                 >
                   <ExternalLink size={14} />
                   <span>Open in External Player</span>
@@ -354,8 +348,8 @@ export function PreviewModal({
             alignItems: 'center',
             justifyContent: 'space-between',
             gap: 10,
-            padding: '12px 16px',
-            borderTop: '1px solid #202534',
+            padding: '14px 20px',
+            borderTop: '1px solid var(--border-hairline)',
             flexWrap: 'wrap',
           }}
         >
@@ -363,15 +357,24 @@ export function PreviewModal({
             <button
               type="button"
               onClick={() => onToggleBookmark(video)}
-              style={actionBtnStyle(bookmarked ? '#b45309' : '#1f2637')}
+              className={bookmarked ? 'pill-base pill-warning' : 'btn-base btn-outline'}
+              style={{
+                height: 36,
+                padding: '0 14px',
+                fontSize: 13,
+                borderRadius: 9999,
+                border: bookmarked ? 'none' : undefined,
+                cursor: 'pointer',
+              }}
             >
-              <Bookmark size={14} />
+              <Bookmark size={14} fill={bookmarked ? 'currentColor' : 'none'} />
               <span>{bookmarked ? 'Bookmarked' : 'Bookmark'}</span>
             </button>
             <button
               type="button"
               onClick={() => onDownload(video)}
-              style={actionBtnStyle('#1f2637')}
+              className="btn-base btn-outline"
+              style={{ height: 36, padding: '0 14px', fontSize: 13, borderRadius: 9999 }}
             >
               <Download size={14} />
               <span>Download</span>
@@ -380,13 +383,14 @@ export function PreviewModal({
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             {externalNotice && (
-              <span style={{ fontSize: 12, color: '#9ca3af' }}>{externalNotice}</span>
+              <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>{externalNotice}</span>
             )}
             <button
               type="button"
               disabled={!session}
               onClick={() => void handleOpenExternal()}
-              style={actionBtnStyle(session ? '#2563eb' : '#1f2637', !session)}
+              className="btn-base btn-primary"
+              style={{ height: 36, padding: '0 16px', fontSize: 13, borderRadius: 9999 }}
             >
               <ExternalLink size={14} />
               <span>Open in External Player</span>
@@ -396,20 +400,4 @@ export function PreviewModal({
       </div>
     </div>
   );
-}
-
-function actionBtnStyle(bg: string, disabled = false): React.CSSProperties {
-  return {
-    display: 'flex',
-    alignItems: 'center',
-    gap: 6,
-    padding: '7px 12px',
-    borderRadius: 7,
-    border: '1px solid #2b3245',
-    background: bg,
-    color: disabled ? '#6b7280' : '#f3f4f6',
-    fontSize: 12.5,
-    fontWeight: 500,
-    cursor: disabled ? 'not-allowed' : 'pointer',
-  };
 }

@@ -728,3 +728,40 @@ export function clearCompletedDownloads(): number {
     .run();
   return info.changes;
 }
+
+export function loadThumbIndex(): Array<{ hash: string; ext: string }> {
+  try {
+    const db = getDatabase();
+    return db.prepare(`SELECT hash, ext FROM thumb_index`).all() as Array<{ hash: string; ext: string }>;
+  } catch {
+    return [];
+  }
+}
+
+export function upsertThumbIndex(hash: string, ext: string): void {
+  try {
+    const db = getDatabase();
+    db.prepare(
+      `INSERT INTO thumb_index (hash, ext) VALUES (?, ?)
+       ON CONFLICT(hash) DO UPDATE SET ext = excluded.ext`
+    ).run(hash, ext);
+  } catch {
+    // Best-effort index persistence (safe when DB is not initialized in unit tests)
+  }
+}
+
+export function deleteThumbIndex(hashes: string[]): void {
+  if (hashes.length === 0) return;
+  try {
+    const db = getDatabase();
+    const stmt = db.prepare(`DELETE FROM thumb_index WHERE hash = ?`);
+    const tx = db.transaction((items: string[]) => {
+      for (const h of items) {
+        stmt.run(h);
+      }
+    });
+    tx(hashes);
+  } catch {
+    // Best-effort cleanup
+  }
+}

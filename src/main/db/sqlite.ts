@@ -123,6 +123,11 @@ CREATE TABLE IF NOT EXISTS browse_cache (
   fetched_at  INTEGER NOT NULL,
   expires_at  INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS thumb_index (
+  hash TEXT PRIMARY KEY,
+  ext  TEXT NOT NULL
+);
 `;
 
 export function initDatabase(userDataPath: string): Database.Database {

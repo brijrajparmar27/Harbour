@@ -79,8 +79,18 @@ export function DownloadsPage({ downloads, onRefreshList }: DownloadsPageProps):
 
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 14, minHeight: 0 }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-        <div style={{ fontSize: 13, color: '#9ca3af' }}>
+      <div
+        className="card-theme smooth-corners"
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 12,
+          padding: '10px 16px',
+          borderRadius: 20,
+        }}
+      >
+        <div className="font-metric" style={{ fontSize: 13.5, fontWeight: 500, color: 'var(--text-secondary)' }}>
           {entries.length === downloads.length
             ? `${downloads.length} job(s) in queue`
             : `${entries.length} item(s) in queue (${downloads.length} total files)`}
@@ -89,7 +99,8 @@ export function DownloadsPage({ downloads, onRefreshList }: DownloadsPageProps):
           <button
             type="button"
             onClick={() => void window.api.pauseAllDownloads()}
-            style={toolbarBtnStyle}
+            className="btn-base btn-outline"
+            style={{ height: 34, padding: '0 14px', fontSize: 12.5, borderRadius: 9999 }}
           >
             <Pause size={13} />
             <span>Pause All</span>
@@ -97,7 +108,8 @@ export function DownloadsPage({ downloads, onRefreshList }: DownloadsPageProps):
           <button
             type="button"
             onClick={() => void window.api.resumeAllDownloads()}
-            style={toolbarBtnStyle}
+            className="btn-base btn-outline"
+            style={{ height: 34, padding: '0 14px', fontSize: 12.5, borderRadius: 9999 }}
           >
             <Play size={13} />
             <span>Resume All</span>
@@ -105,7 +117,8 @@ export function DownloadsPage({ downloads, onRefreshList }: DownloadsPageProps):
           <button
             type="button"
             onClick={() => void window.api.clearCompletedDownloads().then(onRefreshList)}
-            style={toolbarBtnStyle}
+            className="btn-base btn-ghost"
+            style={{ height: 34, padding: '0 14px', fontSize: 12.5, borderRadius: 9999 }}
           >
             <Trash2 size={13} />
             <span>Clear Completed</span>
@@ -113,16 +126,18 @@ export function DownloadsPage({ downloads, onRefreshList }: DownloadsPageProps):
         </div>
       </div>
 
-      <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8, paddingRight: 4 }}>
+      <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10, paddingRight: 4 }}>
         {entries.length === 0 ? (
           <div
+            className="card-theme smooth-corners"
             style={{
               flex: 1,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              color: '#6b7280',
+              color: 'var(--text-secondary)',
               fontSize: 14,
+              borderRadius: 28,
             }}
           >
             No downloads yet. Click Download on any video or album card.
@@ -156,16 +171,3 @@ export function DownloadsPage({ downloads, onRefreshList }: DownloadsPageProps):
     </div>
   );
 }
-
-const toolbarBtnStyle: React.CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: 5,
-  padding: '6px 10px',
-  borderRadius: 7,
-  border: '1px solid #262c3d',
-  background: '#161922',
-  color: '#cbd5e1',
-  fontSize: 12,
-  cursor: 'pointer',
-};

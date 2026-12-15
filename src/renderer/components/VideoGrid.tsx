@@ -17,9 +17,9 @@ interface VideoGridProps {
   emptyMessage?: string;
 }
 
-const GAP = 14;
-const MIN_CARD_WIDTH = 240;
-const ROW_ESTIMATE = 260;
+const GAP = 16;
+const MIN_CARD_WIDTH = 248;
+const ROW_ESTIMATE = 280;
 
 export function VideoGrid({
   items,
@@ -71,7 +71,7 @@ export function VideoGrid({
           alignItems: 'center',
           justifyContent: 'center',
           gap: 14,
-          color: '#9ca3af',
+          color: 'var(--text-secondary)',
           fontSize: 13.5,
         }}
       >
@@ -89,7 +89,7 @@ export function VideoGrid({
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          color: '#6b7280',
+          color: 'var(--text-secondary)',
           fontSize: 14,
         }}
       >

@@ -1,6 +1,9 @@
+import asyncio
+import time
 from typing import Any, Dict, List
 
 from sites import hanime1, hanimetv, jabletv, missav, supjav, tnaflix
+from sites.crawler_utils import CfChallengeRequiredError, MirrorsBlockedError
 
 ADAPTERS: Dict[str, Any] = {
     "jable": jabletv,
@@ -81,3 +84,71 @@ async def search_site(site: str, query: str, page: int = 1) -> Dict[str, Any]:
         "items": items,
         "has_more": len(items) > 0,
     }
+
+
+async def probe_site(site: str, timeout: float = 7.0) -> Dict[str, Any]:
+    """Check whether a platform is reachable and returning content on page 1."""
+    adapter = get_adapter(site)
+    t0 = time.monotonic()
+    try:
+        result = await asyncio.wait_for(browse_site(adapter.SITE_KEY, "", 1), timeout=timeout)
+        latency_ms = int((time.monotonic() - t0) * 1000)
+        items = result.get("items") or []
+        if items:
+            return {
+                "site": adapter.SITE_KEY,
+                "name": adapter.SITE_NAME,
+                "available": True,
+                "status": "ok",
+                "latencyMs": latency_ms,
+                "browseResult": result,
+            }
+        return {
+            "site": adapter.SITE_KEY,
+            "name": adapter.SITE_NAME,
+            "available": False,
+            "status": "empty",
+            "reason": "No content returned",
+            "latencyMs": latency_ms,
+        }
+    except CfChallengeRequiredError as exc:
+        latency_ms = int((time.monotonic() - t0) * 1000)
+        return {
+            "site": adapter.SITE_KEY,
+            "name": adapter.SITE_NAME,
+            "available": False,
+            "status": "cf_required",
+            "reason": "Cloudflare check required",
+            "host": exc.host,
+            "latencyMs": latency_ms,
+        }
+    except MirrorsBlockedError:
+        latency_ms = int((time.monotonic() - t0) * 1000)
+        return {
+            "site": adapter.SITE_KEY,
+            "name": adapter.SITE_NAME,
+            "available": False,
+            "status": "blocked",
+            "reason": "All mirrors unreachable",
+            "latencyMs": latency_ms,
+        }
+    except asyncio.TimeoutError:
+        latency_ms = int((time.monotonic() - t0) * 1000)
+        return {
+            "site": adapter.SITE_KEY,
+            "name": adapter.SITE_NAME,
+            "available": False,
+            "status": "timeout",
+            "reason": "Timed out",
+            "latencyMs": latency_ms,
+        }
+    except Exception as exc:
+        latency_ms = int((time.monotonic() - t0) * 1000)
+        return {
+            "site": adapter.SITE_KEY,
+            "name": adapter.SITE_NAME,
+            "available": False,
+            "status": "error",
+            "reason": str(exc) or "Unavailable",
+            "latencyMs": latency_ms,
+        }

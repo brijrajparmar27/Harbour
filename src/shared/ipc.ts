@@ -33,6 +33,26 @@ export interface SiteInfo {
   defaultUrl: string;
 }
 
+export type SiteHealthState =
+  | 'checking'
+  | 'ok'
+  | 'cf_required'
+  | 'blocked'
+  | 'timeout'
+  | 'empty'
+  | 'error';
+
+export interface SiteProbeResult {
+  site: string;
+  name: string;
+  available: boolean;
+  status: SiteHealthState;
+  reason?: string;
+  host?: string;
+  latencyMs?: number;
+  browseResult?: BrowseResult;
+}
+
 export interface CategoryInfo {
   name: string;
   url: string;
@@ -46,6 +66,7 @@ export interface BrowseResult {
   items: VideoCard[];
   has_more: boolean;
   fromCache?: boolean;
+  isStale?: boolean;
 }
 
 export interface SearchResult {

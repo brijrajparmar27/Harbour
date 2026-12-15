@@ -75,52 +75,43 @@ export const DownloadRow = React.memo(function DownloadRow({
   const indeterminate = percent < 0;
   const clampedPct = indeterminate ? 0 : Math.max(0, Math.min(100, percent));
 
+  const statePillClass =
+    job.state === 'completed'
+      ? 'pill-success'
+      : job.state === 'failed'
+        ? 'pill-error'
+        : job.state === 'paused' || job.state === 'resolving'
+          ? 'pill-warning'
+          : job.state === 'downloading' || job.state === 'remuxing'
+            ? 'pill-info'
+            : 'pill-light';
+
   return (
     <div
       data-download-row={job.id}
+      className="card-theme smooth-corners"
       style={{
         display: 'flex',
         flexDirection: 'column',
-        gap: 8,
-        padding: '12px 14px',
-        background: '#161922',
-        border: '1px solid #232836',
-        borderRadius: 10,
+        gap: 10,
+        padding: '14px 18px',
+        borderRadius: 20,
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
-          <span
-            style={{
-              padding: '2px 7px',
-              borderRadius: 5,
-              background: '#1f2637',
-              color: '#93c5fd',
-              fontSize: 11,
-              fontWeight: 600,
-              flexShrink: 0,
-            }}
-          >
+          <span className="pill-base pill-info" style={{ fontSize: 11, fontWeight: 600 }}>
             {job.site_name}
           </span>
-          <span
-            style={{
-              padding: '2px 7px',
-              borderRadius: 5,
-              background: '#1e293b',
-              color: '#cbd5e1',
-              fontSize: 10.5,
-              flexShrink: 0,
-            }}
-          >
+          <span className="pill-base pill-light" style={{ fontSize: 10.5 }}>
             {job.mode}
           </span>
           <span
             title={job.title}
             style={{
               fontSize: 13.5,
-              fontWeight: 500,
-              color: '#f3f4f6',
+              fontWeight: 600,
+              color: 'var(--text-primary)',
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
@@ -130,34 +121,24 @@ export const DownloadRow = React.memo(function DownloadRow({
           </span>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-          <span
-            style={{
-              padding: '2px 8px',
-              borderRadius: 999,
-              background: `${STATE_COLORS[job.state] ?? '#64748b'}22`,
-              color: STATE_COLORS[job.state] ?? '#cbd5e1',
-              fontSize: 11.5,
-              fontWeight: 600,
-              textTransform: 'capitalize',
-            }}
-          >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+          <span className={`pill-base ${statePillClass}`} style={{ textTransform: 'capitalize', fontWeight: 600 }}>
             {job.state}
           </span>
 
           {(isActive || job.state === 'queued') && (
-            <button type="button" title="Pause" onClick={() => onPause(job.id)} style={iconBtnStyle}>
-              <Pause size={14} />
+            <button type="button" title="Pause" onClick={() => onPause(job.id)} className="btn-base btn-outline" style={iconBtnStyle}>
+              <Pause size={13} />
             </button>
           )}
           {job.state === 'paused' && (
-            <button type="button" title="Resume" onClick={() => onResume(job.id)} style={iconBtnStyle}>
-              <Play size={14} />
+            <button type="button" title="Resume" onClick={() => onResume(job.id)} className="btn-base btn-outline" style={iconBtnStyle}>
+              <Play size={13} />
             </button>
           )}
           {job.state === 'failed' && (
-            <button type="button" title="Retry" onClick={() => onResume(job.id)} style={iconBtnStyle}>
-              <RotateCcw size={14} />
+            <button type="button" title="Retry" onClick={() => onResume(job.id)} className="btn-base btn-outline" style={iconBtnStyle}>
+              <RotateCcw size={13} />
             </button>
           )}
           {job.state === 'completed' && job.output_path && (
@@ -165,14 +146,15 @@ export const DownloadRow = React.memo(function DownloadRow({
               type="button"
               title="Open in Folder"
               onClick={() => onOpenFolder(job.output_path)}
+              className="btn-base btn-outline"
               style={iconBtnStyle}
             >
-              <FolderOpen size={14} />
+              <FolderOpen size={13} />
             </button>
           )}
           {job.state !== 'completed' && job.state !== 'cancelled' && (
-            <button type="button" title="Cancel" onClick={() => onCancel(job.id)} style={iconBtnStyle}>
-              <X size={14} />
+            <button type="button" title="Cancel" onClick={() => onCancel(job.id)} className="btn-base btn-outline" style={iconBtnStyle}>
+              <X size={13} />
             </button>
           )}
         </div>
@@ -182,8 +164,8 @@ export const DownloadRow = React.memo(function DownloadRow({
         style={{
           width: '100%',
           height: 6,
-          borderRadius: 999,
-          background: '#0b0d12',
+          borderRadius: 9999,
+          background: 'var(--border-hairline)',
           overflow: 'hidden',
         }}
       >
@@ -191,20 +173,21 @@ export const DownloadRow = React.memo(function DownloadRow({
           style={{
             width: indeterminate ? '35%' : `${clampedPct}%`,
             height: '100%',
-            background: STATE_COLORS[job.state] ?? '#3b82f6',
-            transition: 'width 90ms linear',
+            borderRadius: 9999,
+            background: STATE_COLORS[job.state] ?? 'var(--accent-cobalt)',
+            transition: 'width 120ms linear',
           }}
         />
       </div>
 
       <div
+        className="font-metric"
         style={{
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          fontSize: 11.5,
-          color: '#9ca3af',
-          fontVariantNumeric: 'tabular-nums',
+          fontSize: 12,
+          color: 'var(--text-secondary)',
         }}
       >
         <span>
@@ -229,14 +212,8 @@ export const DownloadRow = React.memo(function DownloadRow({
 });
 
 const iconBtnStyle: React.CSSProperties = {
-  width: 28,
-  height: 28,
-  borderRadius: 6,
-  border: '1px solid #2a3144',
-  background: '#1b202d',
-  color: '#e5e7eb',
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  cursor: 'pointer',
+  width: 30,
+  height: 30,
+  padding: 0,
+  borderRadius: 9999,
 };

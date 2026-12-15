@@ -16,6 +16,7 @@ import type {
   SearchResult,
   SidecarStatus,
   SiteInfo,
+  SiteProbeResult,
   TelemetryBatch,
 } from '../shared/ipc';
 
@@ -31,6 +32,19 @@ export interface BookmarkTogglePayload {
 }
 
 const api = {
+  platform: process.platform,
+  minimizeWindow: (): Promise<void> => ipcRenderer.invoke('window:minimize'),
+  toggleMaximizeWindow: (): Promise<boolean> => ipcRenderer.invoke('window:toggleMaximize'),
+  closeWindow: (): Promise<void> => ipcRenderer.invoke('window:close'),
+  isWindowMaximized: (): Promise<boolean> => ipcRenderer.invoke('window:isMaximized'),
+  onWindowMaximizedChanged: (callback: (maximized: boolean) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, maximized: boolean) => {
+      callback(maximized);
+    };
+    ipcRenderer.on('window:maximizedChanged', listener);
+    return () => ipcRenderer.removeListener('window:maximizedChanged', listener);
+  },
+
   getInitialState: (): Promise<InitialStatePayload> =>
     ipcRenderer.invoke('app:getInitialState'),
   getSidecarStatus: (): Promise<SidecarStatus> =>
@@ -47,6 +61,8 @@ const api = {
   listSites: (): Promise<SiteInfo[]> => ipcRenderer.invoke('sites:list'),
   getCategories: (site: string): Promise<CategoryInfo[]> =>
     ipcRenderer.invoke('sites:categories', site),
+  probeSite: (site: string): Promise<SiteProbeResult> =>
+    ipcRenderer.invoke('sites:probe', site),
 
   getCachedBrowse: (args: { site: string; url: string; page: number }): Promise<BrowseResult | null> =>
     ipcRenderer.invoke('browse:getCached', args),
