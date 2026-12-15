@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { DownloadSummary, VideoCard as VideoCardData } from '../../shared/ipc';
 import { VideoCard } from './VideoCard';
+import { WindowsBootSpinner } from './WindowsBootSpinner';
 
 interface VideoGridProps {
   items: VideoCardData[];
@@ -14,49 +15,6 @@ interface VideoGridProps {
   onDownload?: (item: VideoCardData) => void;
   onCancelDownload?: (download: DownloadSummary) => void;
   emptyMessage?: string;
-}
-
-const BOOT_DOT_DELAYS = [0, 0.24, 0.48, 0.72, 0.96];
-
-function WindowsBootSpinner(): React.ReactElement {
-  return (
-    <div
-      role="status"
-      aria-label="Loading"
-      style={{
-        position: 'relative',
-        width: 38,
-        height: 38,
-      }}
-    >
-      {BOOT_DOT_DELAYS.map((delay, idx) => (
-        <div
-          key={idx}
-          style={{
-            position: 'absolute',
-            inset: 0,
-            opacity: 0,
-            transform: 'rotate(225deg)',
-            animation: 'win-boot-orbit 4.4s infinite',
-            animationDelay: `${delay}s`,
-          }}
-        >
-          <span
-            style={{
-              position: 'absolute',
-              top: 0,
-              left: '50%',
-              width: 5,
-              height: 5,
-              marginLeft: -2.5,
-              borderRadius: '50%',
-              background: '#60a5fa',
-            }}
-          />
-        </div>
-      ))}
-    </div>
-  );
 }
 
 const GAP = 14;

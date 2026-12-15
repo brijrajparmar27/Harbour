@@ -1,11 +1,61 @@
-import React, { useCallback } from 'react';
+import React, { useCallback, useMemo } from 'react';
 import { Pause, Play, Trash2 } from 'lucide-react';
 import type { DownloadSummary } from '../../shared/ipc';
+import { AlbumDownloadRow } from '../components/AlbumDownloadRow';
 import { DownloadRow } from '../components/DownloadRow';
 
 interface DownloadsPageProps {
   downloads: DownloadSummary[];
   onRefreshList: () => Promise<void>;
+}
+
+type DownloadDisplayEntry =
+  | { kind: 'single'; key: string; job: DownloadSummary }
+  | { kind: 'album'; key: string; albumTitle: string; destDir: string; jobs: DownloadSummary[] };
+
+function extractEromeAlbumFolder(destDir: string): string | null {
+  const match = (destDir || '').match(/[/\\]albums[/\\]([^/\\]+)$/);
+  return match ? match[1] : null;
+}
+
+function buildDisplayEntries(downloads: DownloadSummary[]): DownloadDisplayEntry[] {
+  const albumGroups = new Map<string, { albumTitle: string; destDir: string; jobs: DownloadSummary[] }>();
+  for (const job of downloads) {
+    if (job.site_name.toLowerCase() !== 'erome') continue;
+    const folder = extractEromeAlbumFolder(job.dest_dir);
+    if (!folder) continue;
+    let grp = albumGroups.get(job.dest_dir);
+    if (!grp) {
+      grp = { albumTitle: folder, destDir: job.dest_dir, jobs: [] };
+      albumGroups.set(job.dest_dir, grp);
+    }
+    grp.jobs.push(job);
+  }
+
+  const emittedAlbumKeys = new Set<string>();
+  const entries: DownloadDisplayEntry[] = [];
+
+  for (const job of downloads) {
+    if (job.site_name.toLowerCase() === 'erome') {
+      const grp = albumGroups.get(job.dest_dir);
+      if (grp && grp.jobs.length > 1) {
+        if (!emittedAlbumKeys.has(job.dest_dir)) {
+          emittedAlbumKeys.add(job.dest_dir);
+          entries.push({
+            kind: 'album',
+            key: `album:${job.dest_dir}`,
+            albumTitle: grp.albumTitle,
+            destDir: grp.destDir,
+            jobs: grp.jobs,
+          });
+        }
+        continue;
+      }
+    }
+    entries.push({ kind: 'single', key: job.id, job });
+  }
+
+  return entries;
 }
 
 export function DownloadsPage({ downloads, onRefreshList }: DownloadsPageProps): React.ReactElement {
@@ -25,11 +75,15 @@ export function DownloadsPage({ downloads, onRefreshList }: DownloadsPageProps):
     void window.api.openDownloadFolder(outputPath);
   }, []);
 
+  const entries = useMemo(() => buildDisplayEntries(downloads), [downloads]);
+
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 14, minHeight: 0 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
         <div style={{ fontSize: 13, color: '#9ca3af' }}>
-          {downloads.length} job(s) in queue
+          {entries.length === downloads.length
+            ? `${downloads.length} job(s) in queue`
+            : `${entries.length} item(s) in queue (${downloads.length} total files)`}
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
           <button
@@ -60,7 +114,7 @@ export function DownloadsPage({ downloads, onRefreshList }: DownloadsPageProps):
       </div>
 
       <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8, paddingRight: 4 }}>
-        {downloads.length === 0 ? (
+        {entries.length === 0 ? (
           <div
             style={{
               flex: 1,
@@ -71,19 +125,32 @@ export function DownloadsPage({ downloads, onRefreshList }: DownloadsPageProps):
               fontSize: 14,
             }}
           >
-            No downloads yet. Click Download on any video card.
+            No downloads yet. Click Download on any video or album card.
           </div>
         ) : (
-          downloads.map((job) => (
-            <DownloadRow
-              key={job.id}
-              job={job}
-              onPause={handlePause}
-              onResume={handleResume}
-              onCancel={handleCancel}
-              onOpenFolder={handleOpenFolder}
-            />
-          ))
+          entries.map((entry) =>
+            entry.kind === 'album' ? (
+              <AlbumDownloadRow
+                key={entry.key}
+                albumTitle={entry.albumTitle}
+                destDir={entry.destDir}
+                jobs={entry.jobs}
+                onPause={handlePause}
+                onResume={handleResume}
+                onCancel={handleCancel}
+                onOpenFolder={handleOpenFolder}
+              />
+            ) : (
+              <DownloadRow
+                key={entry.key}
+                job={entry.job}
+                onPause={handlePause}
+                onResume={handleResume}
+                onCancel={handleCancel}
+                onOpenFolder={handleOpenFolder}
+              />
+            )
+          )
         )}
       </div>
     </div>

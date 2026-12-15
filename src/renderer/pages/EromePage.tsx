@@ -12,7 +12,6 @@ import {
   Layers,
   LayoutGrid,
   List,
-  Loader2,
   Play,
   RefreshCw,
   RotateCcw,
@@ -27,6 +26,7 @@ import type {
   EromeMediaItem,
   PreviewSessionInfo,
 } from '../../shared/ipc';
+import { WindowsBootSpinner } from '../components/WindowsBootSpinner';
 import { useTelemetryStore } from '../stores/telemetry-store';
 
 type EromeViewMode = 'feed' | 'album' | 'bulk';
@@ -270,6 +270,267 @@ const MediaDownloadButton = React.memo(function MediaDownloadButton({
   );
 });
 
+const AlbumDownloadControl = React.memo(function AlbumDownloadControl({
+  albumUrl,
+  itemUrls,
+  resolving,
+  disabled = false,
+  variant = 'card',
+  downloadsByUrl,
+  onDownloadAlbum,
+  onCancelDownloads,
+}: {
+  albumUrl: string;
+  itemUrls?: string[];
+  resolving: boolean;
+  disabled?: boolean;
+  variant?: 'card' | 'header';
+  downloadsByUrl: Map<string, DownloadSummary>;
+  onDownloadAlbum: (url: string) => void;
+  onCancelDownloads: (downloads: DownloadSummary[]) => void;
+}): React.ReactElement {
+  const telemetryMap = useTelemetryStore((s) => s.jobs);
+
+  const stats = useMemo(() => {
+    const urls = itemUrls ?? [];
+    const list: DownloadSummary[] = [];
+    for (const u of urls) {
+      const d = downloadsByUrl.get(u);
+      if (d) list.push(d);
+    }
+
+    const active = list.filter(
+      (d) =>
+        d.state === 'queued' ||
+        d.state === 'resolving' ||
+        d.state === 'downloading' ||
+        d.state === 'remuxing' ||
+        d.state === 'paused'
+    );
+    const completed = list.filter((d) => d.state === 'completed').length;
+    const failed = list.filter((d) => d.state === 'failed').length;
+    const total = urls.length;
+
+    let pctSum = 0;
+    for (const d of list) {
+      if (d.state === 'completed') {
+        pctSum += 100;
+      } else if (d.state !== 'cancelled') {
+        const tel = telemetryMap[d.id];
+        if (tel !== undefined && tel.percent >= 0) {
+          pctSum += Math.max(0, Math.min(100, tel.percent));
+        } else if (d.total_segments > 0) {
+          pctSum += Math.max(0, Math.min(100, (d.commit_seq / d.total_segments) * 100));
+        } else if (d.total_bytes > 0) {
+          pctSum += Math.max(0, Math.min(100, (d.commit_byte_offset / d.total_bytes) * 100));
+        }
+      }
+    }
+    const percent = total > 0 ? Math.max(0, Math.min(100, pctSum / total)) : 0;
+
+    return { active, completed, failed, total, percent };
+  }, [itemUrls, downloadsByUrl, telemetryMap]);
+
+  if (resolving) {
+    return (
+      <span
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 6,
+          height: variant === 'header' ? 34 : undefined,
+          padding: variant === 'header' ? '0 12px' : '3px 8px',
+          borderRadius: 999,
+          background: 'rgba(245, 158, 11, 0.16)',
+          border: '1px solid rgba(245, 158, 11, 0.4)',
+          color: '#fcd34d',
+          fontSize: variant === 'header' ? 12.5 : 11,
+          fontWeight: 600,
+          flexShrink: 0,
+        }}
+      >
+        <WindowsBootSpinner size={13} dotSize={2.5} color="#fcd34d" label="Resolving album" />
+        <span>Resolving…</span>
+      </span>
+    );
+  }
+
+  if (stats.total > 0 && stats.completed === stats.total && stats.active.length === 0) {
+    return (
+      <span
+        title="Album downloaded"
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 5,
+          height: variant === 'header' ? 34 : undefined,
+          padding: variant === 'header' ? '0 12px' : '3px 8px',
+          borderRadius: 999,
+          background: 'rgba(16, 185, 129, 0.16)',
+          border: '1px solid rgba(16, 185, 129, 0.4)',
+          color: '#34d399',
+          fontSize: variant === 'header' ? 12.5 : 11,
+          fontWeight: 600,
+          flexShrink: 0,
+        }}
+      >
+        <Check size={variant === 'header' ? 13 : 11} />
+        <span>{variant === 'header' ? 'Album Downloaded' : 'Done'}</span>
+      </span>
+    );
+  }
+
+  if (stats.active.length > 0) {
+    const allQueued = stats.active.every((d) => d.state === 'queued');
+    const anyPaused = stats.active.some((d) => d.state === 'paused') && stats.active.every((d) => d.state === 'paused' || d.state === 'queued');
+    const label = allQueued
+      ? `Queued (${stats.total})`
+      : anyPaused
+        ? `Paused ${Math.round(stats.percent)}%`
+        : `${stats.completed}/${stats.total} · ${Math.round(stats.percent)}%`;
+
+    return (
+      <button
+        type="button"
+        title={`Downloading album (${label}) — click to cancel`}
+        onClick={(e) => {
+          e.stopPropagation();
+          onCancelDownloads(stats.active);
+        }}
+        style={{
+          position: 'relative',
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 6,
+          height: variant === 'header' ? 34 : undefined,
+          padding: variant === 'header' ? '0 12px' : '3px 8px',
+          borderRadius: 999,
+          background: anyPaused ? 'rgba(234, 179, 8, 0.14)' : 'rgba(37, 99, 235, 0.16)',
+          border: anyPaused
+            ? '1px solid rgba(234, 179, 8, 0.4)'
+            : '1px solid rgba(59, 130, 246, 0.45)',
+          color: anyPaused ? '#fde047' : '#93c5fd',
+          fontSize: variant === 'header' ? 12.5 : 11,
+          fontWeight: 600,
+          fontVariantNumeric: 'tabular-nums',
+          overflow: 'hidden',
+          cursor: 'pointer',
+          flexShrink: 0,
+        }}
+      >
+        {stats.percent > 0 && (
+          <span
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              bottom: 0,
+              width: `${stats.percent}%`,
+              background: anyPaused ? 'rgba(234, 179, 8, 0.22)' : 'rgba(59, 130, 246, 0.3)',
+              transition: 'width 150ms linear',
+              pointerEvents: 'none',
+            }}
+          />
+        )}
+        <WindowsBootSpinner
+          size={variant === 'header' ? 13 : 11}
+          dotSize={2.2}
+          color={anyPaused ? '#fde047' : '#93c5fd'}
+          label="Downloading album"
+        />
+        <span style={{ position: 'relative', zIndex: 1 }}>{label}</span>
+      </button>
+    );
+  }
+
+  if (stats.failed > 0 && stats.total > 0) {
+    return (
+      <button
+        type="button"
+        title="Some album items failed — click to retry"
+        onClick={(e) => {
+          e.stopPropagation();
+          onDownloadAlbum(albumUrl);
+        }}
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 5,
+          height: variant === 'header' ? 34 : undefined,
+          padding: variant === 'header' ? '0 12px' : '3px 8px',
+          borderRadius: 999,
+          background: 'rgba(239, 68, 68, 0.16)',
+          border: '1px solid rgba(239, 68, 68, 0.4)',
+          color: '#f87171',
+          fontSize: variant === 'header' ? 12.5 : 11,
+          fontWeight: 600,
+          cursor: 'pointer',
+          flexShrink: 0,
+        }}
+      >
+        <RotateCcw size={variant === 'header' ? 13 : 11} />
+        <span>{variant === 'header' ? 'Retry Album' : 'Retry'}</span>
+      </button>
+    );
+  }
+
+  if (variant === 'header') {
+    return (
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() => onDownloadAlbum(albumUrl)}
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 6,
+          height: 34,
+          padding: '0 14px',
+          borderRadius: 8,
+          border: 'none',
+          background: '#10b981',
+          color: '#052e16',
+          fontSize: 13,
+          fontWeight: 700,
+          cursor: disabled ? 'default' : 'pointer',
+          opacity: disabled ? 0.55 : 1,
+          flexShrink: 0,
+        }}
+      >
+        <Download size={14} />
+        <span>Download Album</span>
+      </button>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      aria-label="Download album"
+      title="Download album"
+      onClick={(e) => {
+        e.stopPropagation();
+        onDownloadAlbum(albumUrl);
+      }}
+      style={{
+        width: 26,
+        height: 26,
+        borderRadius: 6,
+        border: '1px solid #2a3142',
+        background: '#1b2232',
+        color: '#93c5fd',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        cursor: 'pointer',
+        flexShrink: 0,
+      }}
+    >
+      <Download size={13} />
+    </button>
+  );
+});
+
 /** Album card matching JAV VideoCard footer download button + aggregate album progress. */
 const AlbumFeedCard = React.memo(function AlbumFeedCard({
   card,
@@ -288,182 +549,6 @@ const AlbumFeedCard = React.memo(function AlbumFeedCard({
   onDownloadAlbum: (url: string) => void;
   onCancelDownloads: (downloads: DownloadSummary[]) => void;
 }): React.ReactElement {
-  const albumDownloads = useMemo(() => {
-    if (!itemUrls || itemUrls.length === 0) return [];
-    const list: DownloadSummary[] = [];
-    for (const u of itemUrls) {
-      const d = downloadsByUrl.get(u);
-      if (d) list.push(d);
-    }
-    return list;
-  }, [itemUrls, downloadsByUrl]);
-
-  const activeDownloads = albumDownloads.filter(
-    (d) =>
-      d.state === 'queued' ||
-      d.state === 'resolving' ||
-      d.state === 'downloading' ||
-      d.state === 'remuxing' ||
-      d.state === 'paused'
-  );
-  const completedCount = albumDownloads.filter((d) => d.state === 'completed').length;
-  const failedCount = albumDownloads.filter((d) => d.state === 'failed').length;
-  const totalCount = itemUrls?.length ?? 0;
-
-  const renderCardDownloadControl = () => {
-    if (resolving) {
-      return (
-        <span
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 4,
-            padding: '3px 8px',
-            borderRadius: 999,
-            background: 'rgba(245, 158, 11, 0.16)',
-            border: '1px solid rgba(245, 158, 11, 0.4)',
-            color: '#fcd34d',
-            fontSize: 11,
-            fontWeight: 600,
-            flexShrink: 0,
-          }}
-        >
-          <Loader2 size={11} style={{ animation: 'spin 1s linear infinite' }} />
-          <span>Resolving</span>
-        </span>
-      );
-    }
-
-    if (totalCount > 0 && completedCount === totalCount && activeDownloads.length === 0) {
-      return (
-        <span
-          title="Album downloaded"
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 4,
-            padding: '3px 8px',
-            borderRadius: 999,
-            background: 'rgba(16, 185, 129, 0.16)',
-            border: '1px solid rgba(16, 185, 129, 0.4)',
-            color: '#34d399',
-            fontSize: 11,
-            fontWeight: 600,
-            flexShrink: 0,
-          }}
-        >
-          <Check size={11} />
-          <span>Done</span>
-        </span>
-      );
-    }
-
-    if (activeDownloads.length > 0) {
-      const doneAndSkipped = completedCount;
-      const pct = totalCount > 0 ? Math.round((doneAndSkipped / totalCount) * 100) : 0;
-      const label = totalCount > 0 ? `${doneAndSkipped}/${totalCount}` : `${activeDownloads.length} active`;
-      return (
-        <button
-          type="button"
-          title={`Downloading album (${label}) — click to cancel`}
-          onClick={(e) => {
-            e.stopPropagation();
-            onCancelDownloads(activeDownloads);
-          }}
-          style={{
-            position: 'relative',
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 5,
-            padding: '3px 8px',
-            borderRadius: 999,
-            background: 'rgba(37, 99, 235, 0.16)',
-            border: '1px solid rgba(59, 130, 246, 0.45)',
-            color: '#93c5fd',
-            fontSize: 11,
-            fontWeight: 600,
-            fontVariantNumeric: 'tabular-nums',
-            overflow: 'hidden',
-            cursor: 'pointer',
-            flexShrink: 0,
-          }}
-        >
-          {pct > 0 && (
-            <span
-              style={{
-                position: 'absolute',
-                top: 0,
-                left: 0,
-                bottom: 0,
-                width: `${pct}%`,
-                background: 'rgba(59, 130, 246, 0.28)',
-                pointerEvents: 'none',
-              }}
-            />
-          )}
-          <Download size={11} style={{ position: 'relative', zIndex: 1 }} />
-          <span style={{ position: 'relative', zIndex: 1 }}>{label}</span>
-        </button>
-      );
-    }
-
-    if (failedCount > 0 && totalCount > 0) {
-      return (
-        <button
-          type="button"
-          title="Some album items failed — click to retry"
-          onClick={(e) => {
-            e.stopPropagation();
-            onDownloadAlbum(card.url);
-          }}
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 4,
-            padding: '3px 8px',
-            borderRadius: 999,
-            background: 'rgba(239, 68, 68, 0.16)',
-            border: '1px solid rgba(239, 68, 68, 0.4)',
-            color: '#f87171',
-            fontSize: 11,
-            fontWeight: 600,
-            cursor: 'pointer',
-            flexShrink: 0,
-          }}
-        >
-          <RotateCcw size={11} />
-          <span>Retry</span>
-        </button>
-      );
-    }
-
-    return (
-      <button
-        type="button"
-        aria-label="Download album"
-        title="Download album"
-        onClick={(e) => {
-          e.stopPropagation();
-          onDownloadAlbum(card.url);
-        }}
-        style={{
-          width: 26,
-          height: 26,
-          borderRadius: 6,
-          border: '1px solid #2a3142',
-          background: '#1b2232',
-          color: '#93c5fd',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          cursor: 'pointer',
-          flexShrink: 0,
-        }}
-      >
-        <Download size={13} />
-      </button>
-    );
-  };
 
   return (
     <div
@@ -572,7 +657,15 @@ const AlbumFeedCard = React.memo(function AlbumFeedCard({
           >
             {card.author || 'Erome'}
           </span>
-          {renderCardDownloadControl()}
+          <AlbumDownloadControl
+            albumUrl={card.url}
+            itemUrls={itemUrls}
+            resolving={resolving}
+            variant="card"
+            downloadsByUrl={downloadsByUrl}
+            onDownloadAlbum={onDownloadAlbum}
+            onCancelDownloads={onCancelDownloads}
+          />
         </div>
       </div>
     </div>
@@ -794,8 +887,11 @@ export function EromePage({
     async (albumUrl: string, preloaded?: EromeAlbum) => {
       if (preloaded) {
         recordAlbumUrls(preloaded);
-        if (preloaded.items.length > 0) {
-          await onEnqueueItems(albumToEnqueueItems(preloaded));
+        const pendingItems = albumToEnqueueItems(preloaded).filter(
+          (it) => downloadsByUrl.get(it.url)?.state !== 'completed'
+        );
+        if (pendingItems.length > 0) {
+          await onEnqueueItems(pendingItems);
         }
         return;
       }
@@ -803,8 +899,11 @@ export function EromePage({
       try {
         const fetched = await window.api.eromeFetchAlbum(albumUrl);
         recordAlbumUrls(fetched);
-        if (fetched.items.length > 0) {
-          await onEnqueueItems(albumToEnqueueItems(fetched));
+        const pendingItems = albumToEnqueueItems(fetched).filter(
+          (it) => downloadsByUrl.get(it.url)?.state !== 'completed'
+        );
+        if (pendingItems.length > 0) {
+          await onEnqueueItems(pendingItems);
         }
       } catch (err) {
         setAlbumError(err instanceof Error ? err.message : String(err));
@@ -816,7 +915,7 @@ export function EromePage({
         });
       }
     },
-    [onEnqueueItems, recordAlbumUrls]
+    [downloadsByUrl, onEnqueueItems, recordAlbumUrls]
   );
 
   const handleCancelAlbumDownloads = useCallback(
@@ -1142,7 +1241,7 @@ export function EromePage({
             </div>
           ) : activeFeedQuery.isLoading ? (
             <div style={centeredStateStyle}>
-              <Loader2 size={18} style={{ animation: 'spin 1s linear infinite' }} />
+              <WindowsBootSpinner />
               <span>{isSearching ? 'Searching Erome…' : 'Loading trending albums…'}</span>
             </div>
           ) : feedItems.length === 0 ? (
@@ -1254,34 +1353,22 @@ export function EromePage({
             </div>
 
             {activeAlbum && (
-              <button
-                type="button"
+              <AlbumDownloadControl
+                albumUrl={activeAlbum.url}
+                itemUrls={albumItemUrlsByAlbum[activeAlbum.url] ?? activeAlbum.items.map((it) => it.url)}
+                resolving={resolvingAlbumUrls.has(activeAlbum.url)}
                 disabled={activeAlbum.items.length === 0}
-                onClick={() => void handleDownloadAlbumFromCard(activeAlbum.url, activeAlbum)}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  height: 34,
-                  padding: '0 14px',
-                  borderRadius: 8,
-                  border: 'none',
-                  background: '#10b981',
-                  color: '#052e16',
-                  fontSize: 13,
-                  fontWeight: 700,
-                  cursor: activeAlbum.items.length === 0 ? 'default' : 'pointer',
-                }}
-              >
-                <Download size={14} />
-                <span>Download Album</span>
-              </button>
+                variant="header"
+                downloadsByUrl={downloadsByUrl}
+                onDownloadAlbum={() => void handleDownloadAlbumFromCard(activeAlbum.url, activeAlbum)}
+                onCancelDownloads={(dls) => void handleCancelAlbumDownloads(dls)}
+              />
             )}
           </div>
 
           {loadingAlbum ? (
             <div style={centeredStateStyle}>
-              <Loader2 size={18} style={{ animation: 'spin 1s linear infinite' }} />
+              <WindowsBootSpinner />
               <span>Loading album…</span>
             </div>
           ) : albumError ? (
@@ -1392,8 +1479,9 @@ export function EromePage({
                           ) : isPlaying ? (
                             <div style={{ display: 'flex', flexDirection: 'column', background: '#080a0e' }}>
                               {previewLoading && (
-                                <div style={{ padding: 48, textAlign: 'center', color: '#9ca3af', fontSize: 13 }}>
-                                  Starting stream…
+                                <div style={{ padding: 48, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12, color: '#9ca3af', fontSize: 13 }}>
+                                  <WindowsBootSpinner size={30} dotSize={4} />
+                                  <span>Starting stream…</span>
                                 </div>
                               )}
                               {previewError && (
@@ -1673,7 +1761,12 @@ export function EromePage({
                   />
                 ) : (
                   <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                    {previewLoading && <span style={{ color: '#9ca3af' }}>Starting stream…</span>}
+                    {previewLoading && (
+                      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12, color: '#9ca3af' }}>
+                        <WindowsBootSpinner size={32} dotSize={4} />
+                        <span>Starting stream…</span>
+                      </div>
+                    )}
                     {previewError && <span style={{ color: '#f87171' }}>{previewError}</span>}
                     <video
                       ref={videoRef}
@@ -1839,7 +1932,7 @@ export function EromePage({
                     gap: 8,
                   }}
                 >
-                  {bulkFetching && <Loader2 size={14} style={{ animation: 'spin 1s linear infinite' }} />}
+                  {bulkFetching && <WindowsBootSpinner size={15} dotSize={2.6} color="#ffffff" label="Fetching albums" />}
                   <span>
                     {bulkFetching
                       ? `Fetching ${bulkProgress.done} / ${bulkProgress.total}…`
@@ -1933,9 +2026,10 @@ const toolbarBtnStyle: React.CSSProperties = {
 const centeredStateStyle: React.CSSProperties = {
   flex: 1,
   display: 'flex',
+  flexDirection: 'column',
   alignItems: 'center',
   justifyContent: 'center',
-  gap: 8,
+  gap: 14,
   color: '#9ca3af',
   fontSize: 13.5,
 };
