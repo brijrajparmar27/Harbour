@@ -1,0 +1,22 @@
+# Dependencies & virtual environments
+node_modules/
+.venv/
+
+# Build & distribution outputs
+out/
+dist/
+build/
+*.spec
+
+# Bundled runtime binaries
+resources/sidecar/
+resources/ffmpeg/
+
+# SQLite WAL / SHM files
+*.db-wal
+*.db-shm
+
+# Python & OS artifacts
+__pycache__/
+*.py[cod]
+.DS_Store

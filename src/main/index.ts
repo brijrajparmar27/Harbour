@@ -1,0 +1,572 @@
+import { app, BrowserWindow, dialog, ipcMain, protocol, shell } from 'electron';
+import path from 'path';
+import type {
+  AppSettings,
+  BookmarkSummary,
+  BrowseResult,
+  CategoryInfo,
+  DownloadEnqueueItem,
+  DownloadEnqueueResult,
+  DownloadSummary,
+  HistoryEntry,
+  InitialStatePayload,
+  LegacyImportResult,
+  PreviewSessionInfo,
+  SearchResult,
+  SidecarStatus,
+  SiteInfo,
+  VideoCard,
+} from '../shared/ipc';
+import { runLegacyMigration } from './db/legacy-import';
+import {
+  clearHistory,
+  getBrowseCache,
+  listBookmarkedUrls,
+  listBookmarks,
+  listHistory,
+  recordHistory,
+  searchBookmarks,
+  setBrowseCache,
+  toggleBookmark,
+  type UpsertBookmarkInput,
+} from './db/repositories';
+import {
+  closeDatabase,
+  getCachedBookmarks,
+  getCachedDownloads,
+  initDatabase,
+} from './db/sqlite';
+import { solveCloudflareChallenge } from './cf/challenge-window';
+import { HanimeTvWorkerHost, resolveHanimeVendorPath } from './extractors/hanimetv-worker';
+import { QueueManager } from './jobs/queue-manager';
+import { launchExternalPlayer } from './media/external-player';
+import { buildThumbUrl, registerThumbProtocol, ThumbCacheManager } from './media/thumb-protocol';
+import { SidecarSupervisor } from './sidecar/supervisor';
+import { SidecarError } from './sidecar/ws-client';
+
+const processStartMs = Date.now();
+let mainWindow: BrowserWindow | null = null;
+let supervisor: SidecarSupervisor | null = null;
+let thumbManager: ThumbCacheManager | null = null;
+let hanimeWorker: HanimeTvWorkerHost | null = null;
+let queueManager: QueueManager | null = null;
+let dbOpenMs = 0;
+
+const DEFAULT_SITES: SiteInfo[] = [
+  { key: 'jable', name: 'JableTV', defaultUrl: 'https://jable.tv/latest-updates/' },
+  { key: 'missav', name: 'MissAV', defaultUrl: 'https://missav.ai/en/today-hot' },
+  { key: 'supjav', name: 'SupJav', defaultUrl: 'https://supjav.com/' },
+  { key: 'hanime1', name: 'Hanime1', defaultUrl: 'https://hanime1.me/search?sort=%E6%9C%80%E6%96%B0%E4%B8%8A%E5%B8%82' },
+  { key: 'hanimetv', name: 'HanimeTV', defaultUrl: 'https://hanime.tv/browse/newest' },
+  { key: 'tnaflix', name: 'TnaFlix', defaultUrl: 'https://www.tnaflix.com/featured' },
+];
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'thumb',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+    },
+  },
+]);
+
+function mapCardThumb(card: VideoCard, fallbackSite: string): VideoCard {
+  return {
+    ...card,
+    thumbnail: buildThumbUrl(card.thumbnail, card.site_name || fallbackSite),
+  };
+}
+
+function siteKeyFromName(siteName: string): string {
+  const s = (siteName || '').toLowerCase();
+  if (s.includes('jable')) return 'jable';
+  if (s.includes('missav')) return 'missav';
+  if (s.includes('supjav')) return 'supjav';
+  if (s.includes('hanime1')) return 'hanime1';
+  if (s.includes('hanimetv') || s.includes('hanime.tv')) return 'hanimetv';
+  if (s.includes('tnaflix')) return 'tnaflix';
+  return s;
+}
+
+async function runWithCfRetry<T>(
+  targetUrl: string,
+  fn: () => Promise<T>
+): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    if (err instanceof SidecarError && err.errorCode === 'CF_CHALLENGE_REQUIRED') {
+      const host = err.host || new URL(targetUrl).hostname;
+      await solveCloudflareChallenge(host, targetUrl, async () => {
+        await supervisor?.replaySyncConfig();
+      });
+      return fn();
+    }
+    throw err;
+  }
+}
+
+function createMainWindow(whenReadyMs: number): BrowserWindow {
+  const win = new BrowserWindow({
+    width: 1280,
+    height: 840,
+    minWidth: 960,
+    minHeight: 620,
+    show: false,
+    backgroundColor: '#0f1115',
+    title: 'Surfer',
+    webPreferences: {
+      preload: path.join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  win.once('ready-to-show', () => {
+    const now = Date.now();
+    const fromProcessStart = now - processStartMs;
+    const fromWhenReady = now - whenReadyMs;
+    console.log(
+      `[boot] ready-to-show in ${fromWhenReady}ms from whenReady (${fromProcessStart}ms from process start, dbOpen=${dbOpenMs}ms)`
+    );
+    win.show();
+  });
+
+  if (!app.isPackaged && process.env.ELECTRON_RENDERER_URL) {
+    void win.loadURL(process.env.ELECTRON_RENDERER_URL);
+  } else {
+    void win.loadFile(path.join(__dirname, '../renderer/index.html'));
+  }
+
+  return win;
+}
+
+function registerIpcHandlers(): void {
+  ipcMain.handle('app:getInitialState', (): InitialStatePayload => {
+    return {
+      bookmarks: getCachedBookmarks(50),
+      downloads: getCachedDownloads(50),
+      sidecarStatus: supervisor?.getStatus() ?? {
+        state: 'stopped',
+        port: null,
+        pid: null,
+        restartCount: 0,
+        lastError: null,
+      },
+      bootTimings: {
+        dbOpenMs,
+      },
+    };
+  });
+
+  ipcMain.handle('sidecar:getStatus', (): SidecarStatus => {
+    return (
+      supervisor?.getStatus() ?? {
+        state: 'stopped',
+        port: null,
+        pid: null,
+        restartCount: 0,
+        lastError: null,
+      }
+    );
+  });
+
+  ipcMain.handle('sidecar:ping', async () => {
+    if (!supervisor) {
+      throw new Error('Supervisor not initialized');
+    }
+    return supervisor.getWsClient().sendCommand({ cmd: 'ping' });
+  });
+
+  ipcMain.handle('sites:list', async (): Promise<SiteInfo[]> => {
+    if (!supervisor?.getWsClient().isConnected()) {
+      return DEFAULT_SITES;
+    }
+    try {
+      const res = await supervisor.getWsClient().sendCommand<{ sites: SiteInfo[] }>({
+        cmd: 'sites.list',
+      });
+      return res.sites;
+    } catch {
+      return DEFAULT_SITES;
+    }
+  });
+
+  ipcMain.handle('sites:categories', async (_event, site: string): Promise<CategoryInfo[]> => {
+    if (!supervisor?.getWsClient().isConnected()) {
+      return [];
+    }
+    const res = await supervisor.getWsClient().sendCommand<{ categories: CategoryInfo[] }>({
+      cmd: 'sites.categories',
+      site,
+    });
+    return res.categories;
+  });
+
+  ipcMain.handle(
+    'browse:getCached',
+    (_event, args: { site: string; url: string; page: number }): BrowseResult | null => {
+      const cacheKey = `${args.site}:${args.url || 'default'}:${args.page || 1}`;
+      const cached = getBrowseCache(cacheKey);
+      if (!cached) return null;
+      return {
+        ...cached.result,
+        items: cached.result.items.map((item) => mapCardThumb(item, args.site)),
+      };
+    }
+  );
+
+  ipcMain.handle(
+    'browse:fetch',
+    async (
+      _event,
+      args: { site: string; url: string; page: number; forceRefresh?: boolean }
+    ): Promise<BrowseResult> => {
+      const site = args.site;
+      const url = args.url || '';
+      const page = Math.max(1, args.page || 1);
+      const cacheKey = `${site}:${url || 'default'}:${page}`;
+
+      if (!args.forceRefresh) {
+        const cached = getBrowseCache(cacheKey);
+        if (cached && !cached.isStale) {
+          return {
+            ...cached.result,
+            items: cached.result.items.map((item) => mapCardThumb(item, site)),
+          };
+        }
+      }
+
+      if (!supervisor) throw new Error('Sidecar supervisor not initialized');
+      const fallbackUrl =
+        url || DEFAULT_SITES.find((s) => s.key === site)?.defaultUrl || 'https://jable.tv/';
+
+      const fresh = await runWithCfRetry(fallbackUrl, () =>
+        supervisor!.getWsClient().sendCommand<BrowseResult>({
+          cmd: 'browse',
+          site,
+          url,
+          page,
+        })
+      );
+
+      setBrowseCache(cacheKey, fresh, 5 * 60 * 1000);
+      return {
+        ...fresh,
+        items: fresh.items.map((item) => mapCardThumb(item, site)),
+      };
+    }
+  );
+
+  ipcMain.handle(
+    'search:query',
+    async (_event, args: { site: string; query: string; page?: number }): Promise<SearchResult> => {
+      if (!supervisor) throw new Error('Sidecar supervisor not initialized');
+      const site = args.site;
+      const query = (args.query || '').trim();
+      const page = Math.max(1, args.page || 1);
+      if (!query) {
+        return {
+          site,
+          site_name: site,
+          query,
+          page,
+          items: [],
+          has_more: false,
+        };
+      }
+      const fallbackUrl = DEFAULT_SITES.find((s) => s.key === site)?.defaultUrl || 'https://jable.tv/';
+      const res = await runWithCfRetry(fallbackUrl, () =>
+        supervisor!.getWsClient().sendCommand<SearchResult>({
+          cmd: 'search',
+          site,
+          query,
+          page,
+        })
+      );
+      return {
+        ...res,
+        items: res.items.map((item) => mapCardThumb(item, site)),
+      };
+    }
+  );
+
+  ipcMain.handle(
+    'bookmarks:list',
+    (_event, args?: { limit?: number; offset?: number }): BookmarkSummary[] => {
+      return listBookmarks(args?.limit ?? 500, args?.offset ?? 0).map((b) => ({
+        ...b,
+        thumbnail: buildThumbUrl(b.thumbnail, siteKeyFromName(b.site_name)),
+      }));
+    }
+  );
+
+  ipcMain.handle('bookmarks:urls', (): string[] => {
+    return listBookmarkedUrls();
+  });
+
+  ipcMain.handle('bookmarks:toggle', (_event, input: UpsertBookmarkInput) => {
+    return toggleBookmark(input);
+  });
+
+  ipcMain.handle(
+    'bookmarks:search',
+    (_event, args: { query: string; limit?: number }): BookmarkSummary[] => {
+      return searchBookmarks(args.query || '', args.limit ?? 200).map((b) => ({
+        ...b,
+        thumbnail: buildThumbUrl(b.thumbnail, siteKeyFromName(b.site_name)),
+      }));
+    }
+  );
+
+  ipcMain.handle('history:list', (_event, args?: { limit?: number }): HistoryEntry[] => {
+    return listHistory(args?.limit ?? 200).map((h) => ({
+      ...h,
+      thumbnail: buildThumbUrl(h.thumbnail, siteKeyFromName(h.site_name)),
+    }));
+  });
+
+  ipcMain.handle(
+    'history:record',
+    (_event, entry: Omit<HistoryEntry, 'viewed_at'>): void => {
+      recordHistory(entry);
+    }
+  );
+
+  ipcMain.handle('history:clear', (): void => {
+    clearHistory();
+  });
+
+  // Downloads & Queue SSOT IPC
+  ipcMain.handle('downloads:list', (): DownloadSummary[] => {
+    return queueManager?.list() ?? [];
+  });
+
+  ipcMain.handle(
+    'downloads:enqueue',
+    (_event, items: DownloadEnqueueItem[]): DownloadEnqueueResult => {
+      if (!queueManager) throw new Error('QueueManager not initialized');
+      return queueManager.enqueue(items);
+    }
+  );
+
+  ipcMain.handle('downloads:pause', async (_event, jobId: string) => {
+    return queueManager?.pause(jobId);
+  });
+
+  ipcMain.handle('downloads:resume', (_event, jobId: string) => {
+    return queueManager?.resume(jobId);
+  });
+
+  ipcMain.handle('downloads:cancel', async (_event, args: { jobId: string; deletePart?: boolean }) => {
+    return queueManager?.cancel(args.jobId, args.deletePart ?? true);
+  });
+
+  ipcMain.handle('downloads:pauseAll', () => {
+    queueManager?.pauseAll();
+  });
+
+  ipcMain.handle('downloads:resumeAll', () => {
+    queueManager?.resumeAll();
+  });
+
+  ipcMain.handle('downloads:clearCompleted', () => {
+    return queueManager?.clearCompleted() ?? 0;
+  });
+
+  ipcMain.handle('downloads:openFolder', (_event, targetPath: string) => {
+    if (targetPath) {
+      shell.showItemInFolder(targetPath);
+    }
+  });
+
+  ipcMain.handle('settings:get', (): AppSettings => {
+    if (!queueManager) throw new Error('QueueManager not initialized');
+    return queueManager.getSettings();
+  });
+
+  ipcMain.handle('settings:set', async (_event, patch: Partial<AppSettings>): Promise<AppSettings> => {
+    if (!queueManager) throw new Error('QueueManager not initialized');
+    const prev = queueManager.getSettings();
+    const updated = queueManager.updateSettings(patch);
+    if (
+      (prev.proxyMode !== updated.proxyMode || prev.proxyUrl !== updated.proxyUrl) &&
+      supervisor?.getWsClient().isConnected()
+    ) {
+      await supervisor.replaySyncConfig();
+    }
+    return updated;
+  });
+
+  ipcMain.handle('settings:pickDirectory', async (_event, defaultPath?: string): Promise<string | null> => {
+    const res = await dialog.showOpenDialog(mainWindow!, {
+      defaultPath: defaultPath || undefined,
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    return res.filePaths[0];
+  });
+
+  ipcMain.handle('settings:pickExecutable', async (_event, defaultPath?: string): Promise<string | null> => {
+    const res = await dialog.showOpenDialog(mainWindow!, {
+      defaultPath: defaultPath || undefined,
+      properties: ['openFile'],
+    });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    return res.filePaths[0];
+  });
+
+  ipcMain.handle('legacy:import', async (): Promise<LegacyImportResult> => {
+    const defaultDestDir = path.join(app.getPath('downloads'), 'Surfer');
+    const result = runLegacyMigration({ defaultDestDir, force: true });
+    if (supervisor?.getWsClient().isConnected()) {
+      await supervisor.replaySyncConfig();
+    }
+    return result;
+  });
+
+  ipcMain.handle(
+    'preview:start',
+    async (_event, args: { url: string; resolutionPref?: string }): Promise<PreviewSessionInfo> => {
+      if (!supervisor) throw new Error('Sidecar supervisor not initialized');
+      const port = supervisor.getStatus().port;
+      if (!port || !supervisor.getWsClient().isConnected()) {
+        throw new Error('Sidecar is not ready');
+      }
+      const pref = args.resolutionPref || queueManager?.getSettings().resolutionPref || 'best';
+      const data = await runWithCfRetry(args.url, () =>
+        supervisor!.getWsClient().sendCommand<{
+          token: string;
+          mode: 'hls' | 'direct';
+          title: string;
+          site_key: string;
+          path: string;
+          total_segments: number;
+        }>({
+          cmd: 'preview.start',
+          page_url: args.url,
+          resolution_pref: pref,
+          prefetch_count: 2,
+        }, 30_000)
+      );
+      return {
+        token: data.token,
+        mode: data.mode,
+        title: data.title,
+        site_key: data.site_key,
+        url: `http://127.0.0.1:${port}${data.path}`,
+        total_segments: data.total_segments,
+      };
+    }
+  );
+
+  ipcMain.handle('preview:stop', async (_event, token: string): Promise<void> => {
+    if (!token || !supervisor?.getWsClient().isConnected()) return;
+    try {
+      await supervisor.getWsClient().sendCommand({ cmd: 'preview.stop', token }, 5000);
+    } catch {
+      // Ignore stop errors if sidecar restarted
+    }
+  });
+
+  ipcMain.handle(
+    'preview:qos',
+    async (_event, args: { token: string; paused: boolean }): Promise<void> => {
+      if (!args.token || !supervisor?.getWsClient().isConnected()) return;
+      try {
+        await supervisor.getWsClient().sendCommand(
+          { cmd: 'preview.qos', token: args.token, paused: args.paused },
+          3000
+        );
+      } catch {
+        // Ignore non-fatal QoS hint failure
+      }
+    }
+  );
+
+  ipcMain.handle('preview:openExternal', (_event, streamUrl: string) => {
+    const settings = queueManager?.getSettings();
+    return launchExternalPlayer(streamUrl, {
+      preferred: settings?.externalPlayer ?? 'auto',
+      customPath: settings?.externalPlayerPath ?? '',
+    });
+  });
+}
+
+app.whenReady().then(() => {
+  const whenReadyMs = Date.now();
+
+  const dbStart = Date.now();
+  initDatabase(app.getPath('userData'));
+  const defaultDestDir = path.join(app.getPath('downloads'), 'Surfer');
+  try {
+    const migRes = runLegacyMigration({ defaultDestDir });
+    if (migRes.migrated) {
+      console.log(
+        `[legacy] Migrated bookmarks=${migRes.bookmarks}, history=${migRes.history}, downloads=${migRes.downloads}, sessions=${migRes.siteSessions}`
+      );
+    }
+  } catch (err) {
+    console.warn('[legacy] Migration skipped due to error:', err);
+  }
+  dbOpenMs = Date.now() - dbStart;
+
+  supervisor = new SidecarSupervisor((status) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('sidecar:status', status);
+    }
+  });
+
+  thumbManager = new ThumbCacheManager(app.getPath('userData'), {
+    getPort: () => supervisor?.getStatus().port ?? null,
+    getAuthToken: () => supervisor?.getAuthToken() ?? '',
+  });
+  registerThumbProtocol(thumbManager);
+
+  hanimeWorker = new HanimeTvWorkerHost(
+    path.join(__dirname, 'hanimetv-worker.js'),
+    resolveHanimeVendorPath(app.getAppPath(), app.isPackaged)
+  );
+
+  queueManager = new QueueManager({
+    supervisor,
+    hanimeWorker,
+    getMainWindow: () => mainWindow,
+    defaultDestDir,
+  });
+
+  supervisor.getWsClient().setEventHandler((evt) => {
+    queueManager?.handleSidecarEvent(evt);
+  });
+  supervisor.setOnReady(() => {
+    queueManager?.onSidecarReady();
+  });
+
+  registerIpcHandlers();
+  mainWindow = createMainWindow(whenReadyMs);
+
+  // Spawn Python sidecar asynchronously so it never blocks first paint.
+  void supervisor.start();
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      mainWindow = createMainWindow(Date.now());
+    }
+  });
+});
+
+app.on('before-quit', () => {
+  void hanimeWorker?.shutdown();
+  supervisor?.stop();
+  closeDatabase();
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
+});

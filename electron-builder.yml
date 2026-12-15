@@ -1,0 +1,22 @@
+appId: com.fetchjav.surfer
+productName: Surfer
+directories:
+  buildResources: resources
+  output: dist
+files:
+  - out/**/*
+extraResources:
+  - from: resources/sidecar
+    to: sidecar
+    filter:
+      - '**/*'
+  - from: resources/ffmpeg
+    to: ffmpeg
+    filter:
+      - '**/*'
+  - from: resources/hanimetv_vendor.js
+    to: hanimetv_vendor.js
+mac:
+  category: public.app-category.utilities
+win:
+  target: nsis

@@ -1,0 +1,349 @@
+import asyncio
+import html
+import os
+import re
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit, urlunsplit
+
+from http_pools import DEFAULT_USER_AGENT, interactive_pool, runtime_config
+
+MIRRORS: Dict[str, List[str]] = {
+    "missav": ["missav.ai", "missav.ws", "missav123.com", "missav.live"],
+    "jable": ["jable.tv", "fs1.app"],
+    "supjav": ["supjav.com", "supjav.net", "supjav.org"],
+    "hanime1": ["hanime1.me"],
+    "hanimetv": ["hanime.tv"],
+    "tnaflix": ["www.tnaflix.com"],
+}
+
+_active_hosts: Dict[str, str] = {}
+_CODE_RE = re.compile(r"([a-zA-Z]{2,6}[ _\-]?\d{3,6})")
+
+
+class MirrorsBlockedError(Exception):
+    def __init__(self, url: str, host: str = "") -> None:
+        self.url = url
+        self.host = host or urlsplit(url).netloc
+        super().__init__(f"All mirrors blocked for {url}")
+
+
+class CfChallengeRequiredError(Exception):
+    def __init__(self, host: str, url: str = "") -> None:
+        self.host = host
+        self.url = url
+        super().__init__(f"Cloudflare challenge required for {host}")
+
+
+def extract_video_code(text: str) -> str:
+    m = _CODE_RE.search(text or "")
+    if not m:
+        return ""
+    return m.group(1).upper().replace(" ", "").replace("_", "-")
+
+
+def site_key_from_url(url: str) -> str:
+    host = (urlsplit(url or "").netloc or "").lower()
+    if "jable" in host or "fs1.app" in host:
+        return "jable"
+    if "missav" in host:
+        return "missav"
+    if "supjav" in host:
+        return "supjav"
+    if "hanime1" in host:
+        return "hanime1"
+    if "hanime.tv" in host:
+        return "hanimetv"
+    if "tnaflix" in host:
+        return "tnaflix"
+    return ""
+
+
+def swap_host(url: str, host: str) -> str:
+    p = urlsplit(url)
+    return urlunsplit((p.scheme or "https", host, p.path, p.query, p.fragment))
+
+
+def is_cf_interstitial(resp: Any) -> bool:
+    status = getattr(resp, "status_code", 0)
+    if status in (403, 429, 503):
+        return True
+    headers = getattr(resp, "headers", {}) or {}
+    if "challenge" in str(headers.get("cf-mitigated", "")).lower():
+        return True
+    content = getattr(resp, "content", b"") or b""
+    head = content[:3000].lower()
+    return (
+        b"just a moment" in head
+        or b"cf-browser-verification" in head
+        or b"cf_chl_" in head
+    )
+
+
+async def fetch_with_mirrors(
+    url: str,
+    site_key: str,
+    validate: Callable[[Any], Any],
+    *,
+    timeout: float = 10.0,
+    headers_factory: Optional[Callable[[str], Dict[str, str]]] = None,
+    cookies_factory: Optional[Callable[[str], Dict[str, str]]] = None,
+) -> Tuple[Optional[Any], Optional[str], str]:
+    """Async mirror-rotating GET using InteractivePool.
+
+    Returns (resp, host, reason):
+      'ok'      -> validated response
+      'empty'   -> at least one non-CF page returned but validate() returned False
+      'blocked' -> every mirror was CF-interstitial or transport failure
+    """
+    mirrors = MIRRORS.get(site_key) or [urlsplit(url).netloc]
+    orig = urlsplit(url).netloc
+    active = _active_hosts.get(site_key)
+    ov_default = runtime_config.get_cf_override(site_key, orig)
+    persisted_host = ov_default.get("active_host") if ov_default else ""
+
+    order: List[str] = []
+    for h in [orig, active, persisted_host, *mirrors]:
+        if h and h in mirrors and h not in order:
+            order.append(h)
+    if not order:
+        order = list(mirrors)
+
+    saw_real = False
+    last_cf_host: Optional[str] = None
+
+    for host in order:
+        target = swap_host(url, host)
+        base_hdrs = dict(headers_factory(host) or {}) if headers_factory else {}
+        base_cookies = dict(cookies_factory(host) or {}) if cookies_factory else {}
+
+        ov = runtime_config.get_cf_override(site_key, host)
+        trials: List[Tuple[Dict[str, str], Optional[Dict[str, str]]]] = []
+        if ov:
+            h2 = dict(base_hdrs)
+            if ov.get("user_agent"):
+                h2["User-Agent"] = ov["user_agent"]
+            elif "User-Agent" not in h2:
+                h2["User-Agent"] = DEFAULT_USER_AGENT
+            ck = dict(base_cookies)
+            ck.update(ov.get("cookies") or {})
+            trials.append((h2, ck or None))
+        trials.append((base_hdrs, base_cookies or None))
+
+        resp = None
+        for hdrs, cookies in trials:
+            r = None
+            for _attempt in range(2):
+                try:
+                    r = await interactive_pool.get(
+                        target,
+                        headers=hdrs or None,
+                        cookies=cookies,
+                        timeout=timeout,
+                    )
+                    break
+                except Exception:
+                    r = None
+            if r is None:
+                continue
+            if is_cf_interstitial(r):
+                last_cf_host = host
+                resp = r
+                continue
+            resp = r
+            break
+
+        if resp is None:
+            continue
+        if is_cf_interstitial(resp):
+            last_cf_host = host
+            continue
+
+        try:
+            final_host = urlsplit(str(resp.url)).netloc
+        except Exception:
+            final_host = host
+        if final_host and final_host not in mirrors:
+            continue
+
+        saw_real = True
+        try:
+            res = validate(resp)
+            ok = await res if asyncio.iscoroutine(res) else bool(res)
+        except Exception:
+            ok = False
+
+        if ok:
+            _active_hosts[site_key] = host
+            return resp, host, "ok"
+
+    if not saw_real and last_cf_host:
+        raise CfChallengeRequiredError(last_cf_host, url)
+
+    return None, None, ("empty" if saw_real else "blocked")
+
+
+_WINDOWS_FILENAME_TRANSLATION = str.maketrans({
+    "<": "＜",
+    ">": "＞",
+    ":": "：",
+    '"': "＂",
+    "/": "／",
+    "\\": "＼",
+    "|": "｜",
+    "?": "？",
+    "*": "＊",
+})
+_WINDOWS_RESERVED_NAMES = {
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+
+
+def sanitize_filename(value: str) -> str:
+    """Make a title portable across Windows, macOS, and Linux filesystems."""
+    name = html.unescape(str(value or ""))
+    name = re.sub(r"[\x00-\x1f\x7f]", " ", name)
+    name = name.translate(_WINDOWS_FILENAME_TRANSLATION).strip()
+    name = re.sub(r"\s+", " ", name).strip()
+
+    trailing_dots = len(name) - len(name.rstrip("."))
+    if trailing_dots:
+        name = name[:-trailing_dots] + "．" * trailing_dots
+
+    stem = name.split(".", 1)[0].upper()
+    if stem in _WINDOWS_RESERVED_NAMES:
+        name = "_" + name
+
+    if not name:
+        name = "video"
+
+    # Cap UTF-8 component length safely below 255 bytes (leaving room for .fmp4.part)
+    encoded = name.encode("utf-8")
+    if len(encoded) > 200:
+        lo, hi = 0, len(name)
+        best = "video"
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            cand = name[:mid].rstrip()
+            if len(cand.encode("utf-8")) <= 200:
+                best = cand
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        name = best or "video"
+    return name
+
+
+def resolve_unique_output_paths(dest_dir: str, title: str, mode: str = "hls_ts") -> Tuple[str, str]:
+    """Return non-colliding (output_path, part_path) in dest_dir."""
+    os.makedirs(dest_dir, exist_ok=True)
+    base = sanitize_filename(title)
+    part_suffix = ".fmp4.part" if mode == "hls_fmp4" else (".mp4.part" if mode.startswith("mp4") else ".ts.part")
+
+    candidate_base = base
+    counter = 1
+    while True:
+        out_path = os.path.join(dest_dir, f"{candidate_base}.mp4")
+        part_path = os.path.join(dest_dir, f"{candidate_base}{part_suffix}")
+        if not os.path.exists(out_path):
+            return out_path, part_path
+        counter += 1
+        candidate_base = f"{base} ({counter})"
+
+
+def unpack_js_eval(script_text: str) -> Optional[str]:
+    """Decode Dean Edwards p,a,c,k,e,d packer."""
+    match = re.search(
+        r"eval\(function\(p,a,c,k,e,d\)\{.*?\}\('(.*?)',\s*(\d+),\s*(\d+),\s*'([^']*)'\s*\.split\('\|'\)",
+        script_text,
+        re.DOTALL,
+    )
+    if not match:
+        return None
+    packed, a, c, keys_str = (
+        match.group(1),
+        int(match.group(2)),
+        int(match.group(3)),
+        match.group(4).split("|"),
+    )
+    if a <= 1 or c < 0 or c > 200000:
+        return None
+
+    def to_base(n: int, base: int) -> str:
+        digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+        if n == 0:
+            return "0"
+        s = ""
+        while n:
+            s = digits[n % base] + s
+            n //= base
+        return s
+
+    lookup = {
+        to_base(i, a): (keys_str[i] if i < len(keys_str) and keys_str[i] else to_base(i, a))
+        for i in range(c)
+    }
+    return re.sub(r"\b(\w+)\b", lambda m: lookup.get(m.group(0), m.group(0)), packed)
+
+
+def select_m3u8_variant(playlists: List[Any], resolution_pref: str = "best") -> Any:
+    """Pick the best matching m3u8 variant playlist for resolution_pref."""
+    if not playlists:
+        return None
+    pref = str(resolution_pref or "best").strip().lower()
+
+    def _height(pl: Any) -> int:
+        res = getattr(getattr(pl, "stream_info", None), "resolution", None)
+        if res and len(res) >= 2 and res[1]:
+            return int(res[1])
+        return 0
+
+    def _bw(pl: Any) -> int:
+        bw = getattr(getattr(pl, "stream_info", None), "bandwidth", 0)
+        return int(bw or 0)
+
+    if pref in ("1080", "1080p", "720", "720p", "480", "480p", "360", "360p"):
+        target = int(pref.rstrip("p"))
+        exact = [p for p in playlists if _height(p) == target]
+        if exact:
+            return max(exact, key=_bw)
+        below_or_eq = [p for p in playlists if 0 < _height(p) <= target]
+        if below_or_eq:
+            return max(below_or_eq, key=lambda p: (_height(p), _bw(p)))
+
+    if pref == "lowest":
+        return min(playlists, key=lambda p: (_height(p) or 999999, _bw(p)))
+
+    return max(playlists, key=lambda p: (_height(p), _bw(p)))
+
+
+def select_mp4_source(sources: List[Dict[str, Any]], resolution_pref: str = "best") -> Optional[Dict[str, Any]]:
+    """Pick the best matching direct MP4 source dict {url, height, label}."""
+    valid = [s for s in (sources or []) if s.get("url")]
+    if not valid:
+        return None
+    pref = str(resolution_pref or "best").strip().lower()
+
+    def _h(s: Dict[str, Any]) -> int:
+        try:
+            return int(s.get("height") or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    if pref in ("1080", "1080p", "720", "720p", "480", "480p", "360", "360p"):
+        target = int(pref.rstrip("p"))
+        exact = [s for s in valid if _h(s) == target]
+        if exact:
+            return exact[0]
+        below = [s for s in valid if 0 < _h(s) <= target]
+        if below:
+            return max(below, key=_h)
+
+    if pref == "lowest":
+        return min(valid, key=lambda s: (_h(s) or 999999))
+
+    return max(valid, key=_h)
