@@ -16,20 +16,25 @@ export interface ThumbBackend {
   getAuthToken: () => string;
 }
 
-export function buildThumbUrl(rawUrl: string, site: string): string {
+export function buildThumbUrl(rawUrl: string, site: string, referer?: string): string {
   const trimmed = (rawUrl || '').trim();
   if (!trimmed) return '';
   if (trimmed.startsWith('thumb://')) return trimmed;
   const hash = crypto.createHash('sha256').update(trimmed).digest('hex');
   const encodedUrl = Buffer.from(trimmed, 'utf8').toString('base64url');
   const siteParam = encodeURIComponent((site || '').trim().toLowerCase());
-  return `thumb://${hash}?u=${encodedUrl}&s=${siteParam}`;
+  const refTrimmed = (referer || '').trim();
+  const refParam = refTrimmed
+    ? `&r=${Buffer.from(refTrimmed, 'utf8').toString('base64url')}`
+    : '';
+  return `thumb://${hash}?u=${encodedUrl}&s=${siteParam}${refParam}`;
 }
 
 export function parseThumbUrl(requestUrl: string): {
   hash: string;
   targetUrl: string;
   site: string;
+  referer: string;
 } | null {
   try {
     const parsed = new URL(requestUrl);
@@ -43,7 +48,9 @@ export function parseThumbUrl(requestUrl: string): {
     if (!targetUrl.startsWith('http://') && !targetUrl.startsWith('https://')) {
       return null;
     }
-    return { hash, targetUrl, site };
+    const rParam = parsed.searchParams.get('r') || '';
+    const referer = rParam ? Buffer.from(rParam, 'base64url').toString('utf8') : '';
+    return { hash, targetUrl, site, referer };
   } catch {
     return null;
   }
@@ -112,7 +119,7 @@ export class ThumbCacheManager {
     if (!parsed) {
       return new Response('Bad thumb URL', { status: 400 });
     }
-    const { hash, targetUrl, site } = parsed;
+    const { hash, targetUrl, site, referer } = parsed;
 
     const cachedPath = await this.resolveCachedFile(hash);
     if (cachedPath) {
@@ -124,7 +131,13 @@ export class ThumbCacheManager {
     }
 
     try {
-      const filePath = await this.fetchAndCacheWithDedup(hash, targetUrl, site, request.signal);
+      const filePath = await this.fetchAndCacheWithDedup(
+        hash,
+        targetUrl,
+        site,
+        request.signal,
+        referer
+      );
       if (request.signal.aborted) {
         return new Response('Aborted', { status: 499 });
       }
@@ -141,12 +154,13 @@ export class ThumbCacheManager {
     hash: string,
     targetUrl: string,
     site: string,
-    callerSignal?: AbortSignal
+    callerSignal?: AbortSignal,
+    referer = ''
   ): Promise<string> {
     let entry = this.inFlight.get(hash);
     if (!entry) {
       const controller = new AbortController();
-      const promise = this.runLimitedFetch(hash, targetUrl, site, controller.signal).finally(() => {
+      const promise = this.runLimitedFetch(hash, targetUrl, site, controller.signal, referer).finally(() => {
         if (this.inFlight.get(hash)?.promise === promise) {
           this.inFlight.delete(hash);
         }
@@ -203,7 +217,8 @@ export class ThumbCacheManager {
     hash: string,
     targetUrl: string,
     site: string,
-    signal: AbortSignal
+    signal: AbortSignal,
+    referer = ''
   ): Promise<string> {
     await this.acquireSlot(signal);
     try {
@@ -219,7 +234,8 @@ export class ThumbCacheManager {
         throw new Error('Sidecar not ready for thumbnail fetch');
       }
 
-      const proxyUrl = `http://127.0.0.1:${port}/internal/thumb?url=${encodeURIComponent(targetUrl)}&site=${encodeURIComponent(site)}`;
+      const refQuery = referer ? `&referer=${encodeURIComponent(referer)}` : '';
+      const proxyUrl = `http://127.0.0.1:${port}/internal/thumb?url=${encodeURIComponent(targetUrl)}&site=${encodeURIComponent(site)}${refQuery}`;
       const res = await fetch(proxyUrl, {
         headers: {
           Authorization: `Bearer ${token}`,

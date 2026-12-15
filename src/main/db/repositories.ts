@@ -430,22 +430,31 @@ export function getActiveDownloadByUrl(pageUrl: string): DownloadSummary | undef
     .get(pageUrl) as DownloadSummary | undefined;
 }
 
-export function insertDownloadJob(row: {
+export interface InsertDownloadJobInput {
   id: string;
   page_url: string;
   site_name: string;
   title: string;
   thumbnail_url: string;
   dest_dir: string;
+  mode?: DownloadMode;
   priority: number;
+  resolved_url?: string;
+  resolved_headers?: Record<string, string>;
+  resolved_at?: number;
   now: number;
-}): DownloadSummary {
+}
+
+export function insertDownloadJob(row: InsertDownloadJobInput): DownloadSummary {
   const db = getDatabase();
+  const mode: DownloadMode = row.mode ?? 'hls_ts';
+  const resolvedHeaders = JSON.stringify(row.resolved_headers ?? {});
   db.prepare(
     `INSERT INTO downloads (
        id, page_url, site_name, title, thumbnail_url, dest_dir,
-       mode, state, priority, created_at, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, 'hls_ts', 'queued', ?, ?, ?)`
+       mode, state, priority, resolved_url, resolved_headers, resolved_at,
+       created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)`
   ).run(
     row.id,
     row.page_url,
@@ -453,11 +462,87 @@ export function insertDownloadJob(row: {
     row.title,
     row.thumbnail_url,
     row.dest_dir,
+    mode,
     row.priority,
+    row.resolved_url ?? '',
+    resolvedHeaders,
+    row.resolved_at ?? 0,
     row.now,
     row.now
   );
   return getDownloadById(row.id) as DownloadSummary;
+}
+
+export function insertDownloadJobsBatch(
+  rows: InsertDownloadJobInput[]
+): {
+  enqueued: DownloadSummary[];
+  duplicates: DownloadSummary[];
+  rejected: Array<{ url: string; reason: string }>;
+} {
+  const db = getDatabase();
+  const enqueued: DownloadSummary[] = [];
+  const duplicates: DownloadSummary[] = [];
+  const rejected: Array<{ url: string; reason: string }> = [];
+
+  const checkDupStmt = db.prepare(
+    `SELECT ${DOWNLOAD_SUMMARY_COLS}
+     FROM downloads
+     WHERE page_url = ? AND state IN ('queued','resolving','downloading','remuxing','paused')
+     LIMIT 1`
+  );
+  const insertStmt = db.prepare(
+    `INSERT INTO downloads (
+       id, page_url, site_name, title, thumbnail_url, dest_dir,
+       mode, state, priority, resolved_url, resolved_headers, resolved_at,
+       created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)`
+  );
+  const getByIdStmt = db.prepare(`SELECT ${DOWNLOAD_SUMMARY_COLS} FROM downloads WHERE id = ?`);
+
+  const runTx = db.transaction((items: InsertDownloadJobInput[]) => {
+    for (const row of items) {
+      const existing = checkDupStmt.get(row.page_url) as DownloadSummary | undefined;
+      if (existing) {
+        duplicates.push(existing);
+        continue;
+      }
+      try {
+        const mode: DownloadMode = row.mode ?? 'hls_ts';
+        const resolvedHeaders = JSON.stringify(row.resolved_headers ?? {});
+        insertStmt.run(
+          row.id,
+          row.page_url,
+          row.site_name,
+          row.title,
+          row.thumbnail_url,
+          row.dest_dir,
+          mode,
+          row.priority,
+          row.resolved_url ?? '',
+          resolvedHeaders,
+          row.resolved_at ?? 0,
+          row.now,
+          row.now
+        );
+        const created = getByIdStmt.get(row.id) as DownloadSummary | undefined;
+        if (created) enqueued.push(created);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('UNIQUE constraint')) {
+          const dup = checkDupStmt.get(row.page_url) as DownloadSummary | undefined;
+          if (dup) {
+            duplicates.push(dup);
+            continue;
+          }
+        }
+        rejected.push({ url: row.page_url, reason: msg });
+      }
+    }
+  });
+
+  runTx(rows);
+  return { enqueued, duplicates, rejected };
 }
 
 export function recoverInterruptedDownloads(): number {
@@ -484,6 +569,20 @@ export function listNextQueuedDownloads(limit: number): FullDownloadRow[] {
     .all(limit) as FullDownloadRow[];
 }
 
+export function listNextQueuedByLane(lane: 'video' | 'file', limit: number): FullDownloadRow[] {
+  if (limit <= 0) return [];
+  const db = getDatabase();
+  const modeFilter = lane === 'file' ? `mode = 'direct_file'` : `mode != 'direct_file'`;
+  return db
+    .prepare(
+      `SELECT * FROM downloads
+       WHERE state = 'queued' AND ${modeFilter}
+       ORDER BY priority DESC, created_at ASC
+       LIMIT ?`
+    )
+    .all(limit) as FullDownloadRow[];
+}
+
 export function countActiveDownloads(): number {
   const db = getDatabase();
   const row = db
@@ -492,6 +591,23 @@ export function countActiveDownloads(): number {
     )
     .get() as { cnt: number };
   return row.cnt;
+}
+
+export function countActiveDownloadsByLane(): { video: number; file: number } {
+  const db = getDatabase();
+  const rows = db
+    .prepare(
+      `SELECT
+         SUM(CASE WHEN mode = 'direct_file' THEN 1 ELSE 0 END) AS file_cnt,
+         SUM(CASE WHEN mode != 'direct_file' THEN 1 ELSE 0 END) AS video_cnt
+       FROM downloads
+       WHERE state IN ('resolving', 'downloading', 'remuxing')`
+    )
+    .get() as { file_cnt: number | null; video_cnt: number | null };
+  return {
+    video: Number(rows?.video_cnt ?? 0),
+    file: Number(rows?.file_cnt ?? 0),
+  };
 }
 
 export function updateDownloadState(

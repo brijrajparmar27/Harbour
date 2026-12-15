@@ -218,6 +218,7 @@ class HostLimiter:
     """Central per-host semaphore & shared cooldown registry across all async download jobs."""
 
     MISSAV_GLOBAL_CAP = 8
+    EROME_GLOBAL_CAP = 8
     DEFAULT_HOST_CAP = 16
 
     def __init__(self) -> None:
@@ -231,6 +232,8 @@ class HostLimiter:
         s = (site_key or "").lower()
         if s == "missav" or "missav" in h or "surrit.com" in h:
             return self.MISSAV_GLOBAL_CAP
+        if s == "erome" or "erome.com" in h:
+            return self.EROME_GLOBAL_CAP
         return self.DEFAULT_HOST_CAP
 
     def get_semaphore(self, host: str, site_key: str = "", cap: Optional[int] = None) -> asyncio.Semaphore:
@@ -288,6 +291,8 @@ def referer_for_site(site: str, target_url: str) -> str:
         return "https://hanime.tv/"
     if s == "tnaflix":
         return "https://www.tnaflix.com/"
+    if s == "erome":
+        return "https://www.erome.com/"
     parsed = urlsplit(target_url)
     if parsed.scheme and parsed.netloc:
         return f"{parsed.scheme}://{parsed.netloc}/"

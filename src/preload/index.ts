@@ -7,6 +7,8 @@ import type {
   DownloadEnqueueItem,
   DownloadEnqueueResult,
   DownloadSummary,
+  EromeAlbum,
+  EromeBrowseResult,
   HistoryEntry,
   InitialStatePayload,
   LegacyImportResult,
@@ -98,8 +100,22 @@ const api = {
   importLegacyData: (): Promise<LegacyImportResult> =>
     ipcRenderer.invoke('legacy:import'),
 
-  startPreview: (args: { url: string; resolutionPref?: string }): Promise<PreviewSessionInfo> =>
-    ipcRenderer.invoke('preview:start', args),
+  eromeFetchAlbum: (url: string): Promise<EromeAlbum> =>
+    ipcRenderer.invoke('erome:fetchAlbum', url),
+  eromeBrowse: (args?: {
+    url?: string;
+    page?: number;
+    forceRefresh?: boolean;
+  }): Promise<EromeBrowseResult> => ipcRenderer.invoke('erome:browse', args ?? {}),
+  eromeSearch: (args: { query: string; page?: number }): Promise<EromeBrowseResult> =>
+    ipcRenderer.invoke('erome:search', args),
+
+  startPreview: (args: {
+    url: string;
+    resolutionPref?: string;
+    directUrl?: string;
+    referer?: string;
+  }): Promise<PreviewSessionInfo> => ipcRenderer.invoke('preview:start', args),
   stopPreview: (token: string): Promise<void> =>
     ipcRenderer.invoke('preview:stop', token),
   setPreviewQos: (args: { token: string; paused: boolean }): Promise<void> =>
@@ -122,6 +138,13 @@ const api = {
     };
     ipcRenderer.on('downloads:stateChanged', listener);
     return () => ipcRenderer.removeListener('downloads:stateChanged', listener);
+  },
+  onDownloadsBatchChanged: (callback: (summaries: DownloadSummary[]) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, summaries: DownloadSummary[]) => {
+      callback(summaries);
+    };
+    ipcRenderer.on('downloads:batchChanged', listener);
+    return () => ipcRenderer.removeListener('downloads:batchChanged', listener);
   },
 };
 

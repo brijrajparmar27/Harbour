@@ -10,9 +10,9 @@ import m3u8
 from aiohttp import web
 
 from cpu_pool import run_cpu, strip_fake_header_mv, strip_png_wrapper
-from http_pools import DEFAULT_USER_AGENT, interactive_pool, runtime_config
+from http_pools import DEFAULT_USER_AGENT, interactive_pool, referer_for_site, runtime_config
 from qos import bulk_qos
-from sites.crawler_utils import select_m3u8_variant
+from sites.crawler_utils import select_m3u8_variant, site_key_from_url
 
 MAX_CACHE_BYTES = 64 * 1024 * 1024  # 64 MB LRU
 IDLE_TTL_SECONDS = 180.0
@@ -352,7 +352,47 @@ class PreviewProxyManager:
         resolution_pref: str,
         resolve_fn: ResolveStreamFn,
         prefetch_count: int = 2,
+        direct_url: str = "",
+        referer: str = "",
     ) -> Dict[str, Any]:
+        direct_clean = (direct_url or "").strip()
+        referer_clean = (referer or "").strip()
+        if direct_clean:
+            token = uuid.uuid4().hex
+            site_key = (
+                "erome"
+                if "erome.com" in direct_clean.lower()
+                else (site_key_from_url(direct_clean) or site_key_from_url(page_url) or "direct")
+            )
+            title = urlsplit(direct_clean).path.rsplit("/", 1)[-1] or page_url
+            headers: Dict[str, str] = {}
+            if referer_clean:
+                headers["Referer"] = referer_clean
+            elif site_key and site_key != "direct":
+                ref = referer_for_site(site_key, direct_clean)
+                if ref:
+                    headers["Referer"] = ref
+            session = PreviewSession(
+                token=token,
+                page_url=page_url or direct_clean,
+                site_key=site_key,
+                title=title,
+                mode="direct",
+                headers=headers,
+                needs_fake_header_strip=False,
+                direct_url=direct_clean,
+            )
+            self._sessions[token] = session
+            self._reset_ttl(session)
+            return {
+                "token": token,
+                "mode": "direct",
+                "title": title,
+                "site_key": site_key,
+                "path": f"/preview/{token}/direct",
+                "total_segments": 0,
+            }
+
         info = await resolve_fn(page_url, resolution_pref)
         token = uuid.uuid4().hex
         m3u8_url = str(info.get("m3u8_url") or "")
@@ -617,7 +657,8 @@ class PreviewProxyManager:
                         continue
                     self._reset_ttl(session)
                     await resp.write(chunk)
-                await resp.write_eof()
+                if not session.closed:
+                    await resp.write_eof()
                 return resp
         except (asyncio.CancelledError, ConnectionResetError):
             raise

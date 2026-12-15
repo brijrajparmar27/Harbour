@@ -100,12 +100,63 @@ export interface DownloadSummary {
   updated_at: number;
 }
 
+export interface EromeMediaItem {
+  id: string;
+  kind: 'video' | 'image';
+  url: string;
+  thumbnail: string;
+  media_src: string;
+  filename: string;
+  ext: string;
+  referer: string;
+}
+
+export interface EromeAlbumCard {
+  id: string;
+  url: string;
+  title: string;
+  thumbnail: string;
+  author: string;
+  video_count: number;
+  image_count: number;
+}
+
+export interface EromeBrowseResult {
+  url: string;
+  page: number;
+  query?: string;
+  items: EromeAlbumCard[];
+  has_more: boolean;
+  fromCache?: boolean;
+}
+
+export interface EromeAlbum {
+  site_key: string;
+  site_name: string;
+  url: string;
+  title: string;
+  sub_dir: string;
+  author: string;
+  cover: string;
+  items: EromeMediaItem[];
+  video_count: number;
+  image_count: number;
+}
+
+export type DownloadBucket = 'videos' | 'albums';
+
 export interface DownloadEnqueueItem {
   url: string;
   title?: string;
   site_name?: string;
   thumbnail_url?: string;
   priority?: number;
+  bucket?: DownloadBucket;
+  sub_dir?: string;
+  mode?: DownloadMode;
+  resolved_url?: string;
+  headers?: Record<string, string>;
+  extension?: string;
 }
 
 export interface DownloadEnqueueResult {

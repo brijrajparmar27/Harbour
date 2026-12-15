@@ -20,6 +20,7 @@ from http_pools import (
     referer_for_site,
     runtime_config,
 )
+import erome_service
 from sites.crawler_utils import (
     CfChallengeRequiredError,
     MirrorsBlockedError,
@@ -175,13 +176,19 @@ async def _handle_ws_command(ws: web.WebSocketResponse, payload: Dict[str, Any])
             page_url = str(payload.get("page_url") or "")
             pref = str(payload.get("resolution_pref") or "best")
             prefetch_count = int(payload.get("prefetch_count", 2))
+            direct_url = str(payload.get("direct_url") or "")
+            referer = str(payload.get("referer") or "")
             data = await preview_proxy.start_session(
                 page_url,
                 pref,
                 download_manager.resolve_url,
                 prefetch_count=prefetch_count,
+                direct_url=direct_url,
+                referer=referer,
             )
             await _send_ok(data)
+        elif await erome_service.handle_ws_command(cmd, payload, _send_ok):
+            pass
         elif cmd == "preview.stop":
             token = str(payload.get("token") or "")
             stopped = await preview_proxy.stop_session(token)
@@ -248,13 +255,14 @@ async def internal_thumb_handler(request: web.Request) -> web.StreamResponse:
 
     target_url = (request.query.get("url") or "").strip()
     site = (request.query.get("site") or "").strip().lower()
+    req_referer = (request.query.get("referer") or "").strip()
     if not target_url or not target_url.startswith(("http://", "https://")):
         return web.Response(status=400, text="Invalid url")
 
     if not site:
         site = site_key_from_url(target_url)
 
-    referer = referer_for_site(site, target_url)
+    referer = req_referer if req_referer.startswith(("http://", "https://")) else referer_for_site(site, target_url)
     host = urlsplit(target_url).netloc
     headers: Dict[str, str] = {
         "User-Agent": DEFAULT_USER_AGENT,
@@ -321,6 +329,7 @@ async def main() -> None:
     app = web.Application()
     app.router.add_get("/ws", ws_handler)
     app.router.add_get("/internal/thumb", internal_thumb_handler)
+    erome_service.register_routes(app, _is_authorized)
     preview_proxy.register_routes(app)
 
     runner = web.AppRunner(app, access_log=None)

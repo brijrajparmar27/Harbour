@@ -6,6 +6,7 @@ import time
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Union
 
+from downloader.direct_file_engine import DirectFileDownloadJob, resolve_direct_file_paths
 from downloader.hls_engine import HlsDownloadJob
 from downloader.mp4_engine import Mp4DownloadJob
 from downloader.telemetry import TelemetryHub
@@ -13,10 +14,11 @@ from sites.crawler_utils import (
     CfChallengeRequiredError,
     MirrorsBlockedError,
     resolve_unique_output_paths,
+    site_key_from_url,
 )
 from sites.url_handlers import resolve_stream
 
-ActiveJob = Union[HlsDownloadJob, Mp4DownloadJob]
+ActiveJob = Union[HlsDownloadJob, Mp4DownloadJob, DirectFileDownloadJob]
 
 
 class DownloadManager:
@@ -135,6 +137,7 @@ class DownloadManager:
         resolved_headers = dict(spec.get("resolved_headers") or {})
         resolved_at = int(spec.get("resolved_at") or 0)
         mode = str(spec.get("mode") or "hls_ts")
+        extension = str(spec.get("extension") or "")
         output_path = str(spec.get("output_path") or "")
         part_path = str(spec.get("part_path") or "")
         commit_seq = int(spec.get("commit_seq") or 0)
@@ -144,22 +147,56 @@ class DownloadManager:
         chunk_bitmask_b64 = str(spec.get("chunk_bitmask_b64") or "")
 
         now_ms = int(time.time() * 1000)
-        needs_resolve = (
+        has_preresolved_direct = bool(
+            resolved_url
+            and (
+                mode == "direct_file"
+                or (
+                    mode in ("mp4_range", "mp4_stream")
+                    and (resolved_at == 0 or (now_ms - resolved_at) <= 600_000)
+                )
+            )
+        )
+        needs_resolve = not has_preresolved_direct and (
             not resolved_url
             or (now_ms - resolved_at) > 600_000
             or not output_path
             or not part_path
         )
 
-        site_key = ""
+        target_hint = (resolved_url or page_url or "").lower()
+        site_key = "erome" if "erome.com" in target_hint else site_key_from_url(resolved_url or page_url)
         needs_fake_header_strip = True
 
         try:
-            if needs_resolve:
+            if has_preresolved_direct and (not output_path or not part_path or resolved_at == 0):
+                title = str(spec.get("title") or "file")
+                if not resolved_at:
+                    resolved_at = now_ms
+                if not output_path or not part_path:
+                    if mode == "direct_file":
+                        output_path, part_path = resolve_direct_file_paths(dest_dir, title, extension)
+                    else:
+                        output_path, part_path = resolve_unique_output_paths(dest_dir, title, mode=mode)
+                await self.emit({
+                    "type": "download.resolved",
+                    "job_id": job_id,
+                    "mode": mode,
+                    "total_segments": 1 if mode == "direct_file" else total_segments,
+                    "total_bytes": total_bytes,
+                    "resolved_url": resolved_url,
+                    "headers": resolved_headers,
+                    "part_path": part_path,
+                    "output_path": output_path,
+                    "title": title,
+                    "site_name": str(spec.get("site_name") or ("Erome" if site_key == "erome" else "")),
+                    "resolved_at": resolved_at,
+                })
+            elif needs_resolve:
                 info = await self.resolve_url(page_url, resolution_pref)
                 site_key = str(info.get("site_key") or "")
                 needs_fake_header_strip = bool(info.get("needs_fake_header_strip", True))
-                resolved_headers = dict(info.get("headers") or {})
+                resolved_headers = {**dict(info.get("headers") or {}), **resolved_headers}
                 resolved_at = int(time.time() * 1000)
 
                 if info.get("m3u8_url"):
@@ -168,14 +205,17 @@ class DownloadManager:
                         mode = "hls_ts"
                 elif info.get("direct_url"):
                     resolved_url = str(info["direct_url"])
-                    if mode not in ("mp4_range", "mp4_stream"):
+                    if mode not in ("mp4_range", "mp4_stream", "direct_file"):
                         mode = "mp4_range"
                 else:
                     raise RuntimeError("No stream URL resolved")
 
                 title = str(info.get("title") or spec.get("title") or "video")
                 if not output_path or not part_path:
-                    output_path, part_path = resolve_unique_output_paths(dest_dir, title, mode=mode)
+                    if mode == "direct_file":
+                        output_path, part_path = resolve_direct_file_paths(dest_dir, title, extension)
+                    else:
+                        output_path, part_path = resolve_unique_output_paths(dest_dir, title, mode=mode)
 
                 await self.emit({
                     "type": "download.resolved",
@@ -198,7 +238,22 @@ class DownloadManager:
                 "state": "downloading",
             })
 
-            if mode in ("mp4_range", "mp4_stream"):
+            if mode == "direct_file":
+                direct_job = DirectFileDownloadJob(
+                    job_id=job_id,
+                    page_url=page_url,
+                    site_key=site_key,
+                    resolved_url=resolved_url,
+                    headers=resolved_headers,
+                    resolved_at=resolved_at,
+                    output_path=output_path,
+                    part_path=part_path,
+                    emit_fn=self.emit,
+                    telemetry_hub=self.telemetry,
+                )
+                self._jobs[job_id] = direct_job
+                await direct_job.run()
+            elif mode in ("mp4_range", "mp4_stream"):
                 mp4_job = Mp4DownloadJob(
                     job_id=job_id,
                     page_url=page_url,

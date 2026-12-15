@@ -1,11 +1,50 @@
-import { app } from 'electron';
+import { app, session } from 'electron';
 import { spawn, type ChildProcess } from 'child_process';
 import crypto from 'crypto';
 import path from 'path';
 import readline from 'readline';
-import type { SidecarStatus } from '../../shared/ipc';
+import type { ProxyConfig, SidecarStatus } from '../../shared/ipc';
 import { getProxyConfig, getSiteSessions } from '../db/sqlite';
 import { SidecarWsClient } from './ws-client';
+
+export function parseElectronProxyString(pacResult: string): string {
+  const entries = (pacResult || '')
+    .split(';')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  for (const entry of entries) {
+    if (entry.toUpperCase() === 'DIRECT') continue;
+    const match = entry.match(/^(PROXY|HTTPS|SOCKS5|SOCKS4|SOCKS)\s+(.+)$/i);
+    if (!match) continue;
+    const scheme = match[1].toUpperCase();
+    const hostPort = match[2].trim();
+    if (!hostPort) continue;
+    if (scheme === 'HTTPS') return `https://${hostPort}`;
+    if (scheme === 'SOCKS5' || scheme === 'SOCKS') return `socks5h://${hostPort}`;
+    if (scheme === 'SOCKS4') return `socks4://${hostPort}`;
+    return `http://${hostPort}`;
+  }
+  return '';
+}
+
+export async function resolveEffectiveProxy(proxy: ProxyConfig): Promise<ProxyConfig> {
+  if (proxy.mode !== 'system') {
+    return proxy;
+  }
+  try {
+    if (!app.isReady()) {
+      return { mode: 'none', url: '' };
+    }
+    const pac = await session.defaultSession.resolveProxy('https://www.erome.com');
+    const resolvedUrl = parseElectronProxyString(pac);
+    if (resolvedUrl) {
+      return { mode: 'custom', url: resolvedUrl };
+    }
+  } catch (err) {
+    console.warn('[supervisor] System proxy resolution failed:', err);
+  }
+  return { mode: 'none', url: '' };
+}
 
 interface ReadyMessage {
   ready: boolean;
@@ -130,7 +169,8 @@ export class SidecarSupervisor {
   }
 
   async replaySyncConfig(): Promise<void> {
-    const proxy = getProxyConfig();
+    const rawProxy = getProxyConfig();
+    const proxy = await resolveEffectiveProxy(rawProxy);
     const site_sessions = getSiteSessions();
     await this.wsClient.sendCommand({
       cmd: 'sync_config',

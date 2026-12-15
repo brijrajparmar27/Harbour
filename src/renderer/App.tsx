@@ -8,6 +8,7 @@ import {
   Compass,
   Download,
   History,
+  Images,
   RefreshCw,
   Search,
   Settings,
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react';
 import type {
   BrowseResult,
+  DownloadEnqueueItem,
   DownloadSummary,
   SearchResult,
   SidecarStatus,
@@ -26,6 +28,7 @@ import type { SurferApi } from '../preload/index';
 import { PreviewModal } from './components/PreviewModal';
 import { VideoGrid } from './components/VideoGrid';
 import { DownloadsPage } from './pages/DownloadsPage';
+import { EromePage } from './pages/EromePage';
 import { SettingsPage } from './pages/SettingsPage';
 import { useTelemetryStore } from './stores/telemetry-store';
 
@@ -35,7 +38,7 @@ declare global {
   }
 }
 
-type NavTab = 'browse' | 'bookmarks' | 'history' | 'downloads' | 'settings';
+type NavTab = 'browse' | 'erome' | 'bookmarks' | 'history' | 'downloads' | 'settings';
 
 function interleaveLists<T>(lists: T[][]): T[] {
   const result: T[] = [];
@@ -167,10 +170,40 @@ export function App(): React.ReactElement {
         return next;
       });
     });
+    const unsubBatch = window.api.onDownloadsBatchChanged((summaries) => {
+      if (summaries.length === 0) return;
+      setDownloads((prev) => {
+        const byId = new Map(prev.map((d) => [d.id, d]));
+        const incomingUrls = new Set(summaries.map((s) => s.page_url));
+        const filtered = prev.filter(
+          (d) => !(d.id.startsWith('optimistic:') && incomingUrls.has(d.page_url))
+        );
+        const result: DownloadSummary[] = [];
+        const insertedIds = new Set<string>();
+        for (const s of summaries) {
+          if (!byId.has(s.id)) {
+            result.push(s);
+            insertedIds.add(s.id);
+          }
+        }
+        for (const d of filtered) {
+          const updated = summaries.find((s) => s.id === d.id);
+          result.push(updated ?? d);
+          insertedIds.add(d.id);
+        }
+        for (const s of summaries) {
+          if (!insertedIds.has(s.id)) {
+            result.push(s);
+          }
+        }
+        return result;
+      });
+    });
     return () => {
       unsubStatus();
       unsubTelemetry();
       unsubJobState();
+      unsubBatch();
     };
   }, []);
 
@@ -340,6 +373,13 @@ export function App(): React.ReactElement {
     setDownloads(list);
   };
 
+  const handleEnqueueItems = async (items: DownloadEnqueueItem[]) => {
+    if (items.length === 0) return;
+    await window.api.enqueueDownloads(items);
+    const list = await window.api.listDownloads();
+    setDownloads(list);
+  };
+
   const handleCancelDownload = async (download: DownloadSummary) => {
     if (download.id.startsWith('optimistic:')) {
       setDownloads((prev) => prev.filter((d) => d.id !== download.id));
@@ -411,6 +451,7 @@ export function App(): React.ReactElement {
           {(
             [
               { id: 'browse', label: 'Browse', icon: Compass },
+              { id: 'erome', label: 'Erome', icon: Images },
               { id: 'bookmarks', label: 'Bookmarks', icon: Bookmark },
               { id: 'history', label: 'History', icon: History },
               { id: 'downloads', label: 'Downloads', icon: Download },
@@ -705,6 +746,16 @@ export function App(): React.ReactElement {
             )}
           </>
         )}
+
+        <div style={{ display: tab === 'erome' ? 'flex' : 'none', flex: 1, minHeight: 0 }}>
+          <EromePage
+            isActive={tab === 'erome'}
+            sidecarReady={sidecar?.state === 'ready'}
+            downloadsByUrl={downloadsByUrl}
+            onEnqueueItems={handleEnqueueItems}
+            onCancelDownload={handleCancelDownload}
+          />
+        </div>
 
         {tab === 'bookmarks' && (
           <>

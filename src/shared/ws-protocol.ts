@@ -9,7 +9,7 @@ export type ErrorCode =
   | 'DISK_FULL'
   | 'NETWORK_ERROR';
 
-export type DownloadMode = 'hls_ts' | 'hls_fmp4' | 'mp4_range' | 'mp4_stream';
+export type DownloadMode = 'hls_ts' | 'hls_fmp4' | 'mp4_range' | 'mp4_stream' | 'direct_file';
 
 export type DownloadState =
   | 'queued'
@@ -41,6 +41,7 @@ export interface DownloadStartSpec {
   resolved_url: string;
   resolved_headers: Record<string, string>;
   resolved_at: number;
+  extension?: string;
 }
 
 export interface JobTelemetry {
@@ -70,7 +71,10 @@ export type SidecarCommand =
   | { id: string; cmd: 'download.start'; job: DownloadStartSpec }
   | { id: string; cmd: 'download.pause'; job_id: string }
   | { id: string; cmd: 'download.cancel'; job_id: string; delete_part: boolean }
-  | { id: string; cmd: 'preview.start'; page_url: string; resolution_pref: string; prefetch_count?: number }
+  | { id: string; cmd: 'erome.album'; url: string }
+  | { id: string; cmd: 'erome.browse'; url: string; page: number }
+  | { id: string; cmd: 'erome.search'; query: string; page: number }
+  | { id: string; cmd: 'preview.start'; page_url: string; resolution_pref: string; prefetch_count?: number; direct_url?: string; referer?: string }
   | { id: string; cmd: 'preview.stop'; token: string }
   | { id: string; cmd: 'preview.qos'; token: string; paused?: boolean }
   | {

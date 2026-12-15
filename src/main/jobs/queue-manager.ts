@@ -1,4 +1,5 @@
 import crypto, { webcrypto } from 'crypto';
+import path from 'path';
 import type { BrowserWindow } from 'electron';
 import type {
   AppSettings,
@@ -10,19 +11,19 @@ import type { DownloadStartSpec, SidecarEvent } from '../../shared/ws-protocol';
 import { solveCloudflareChallenge } from '../cf/challenge-window';
 import {
   clearCompletedDownloads,
-  countActiveDownloads,
-  getActiveDownloadByUrl,
+  countActiveDownloadsByLane,
   getAppSettings,
   getDownloadById,
-  insertDownloadJob,
+  insertDownloadJobsBatch,
   listDownloads,
-  listNextQueuedDownloads,
+  listNextQueuedByLane,
   recoverInterruptedDownloads,
   setAppSettings,
   updateDownloadCheckpoint,
   updateDownloadResolved,
   updateDownloadState,
   type FullDownloadRow,
+  type InsertDownloadJobInput,
 } from '../db/repositories';
 import type { HanimeTvWorkerHost } from '../extractors/hanimetv-worker';
 import type { SidecarSupervisor } from '../sidecar/supervisor';
@@ -99,6 +100,81 @@ async function decryptHanimePayload(tokenStr: string): Promise<string> {
   return dec.decode(decrypted);
 }
 
+export const MAX_CONCURRENT_FILES = 6;
+
+const WINDOWS_RESERVED_DIR_NAMES = new Set([
+  'CON',
+  'PRN',
+  'AUX',
+  'NUL',
+  ...Array.from({ length: 9 }, (_, i) => `COM${i + 1}`),
+  ...Array.from({ length: 9 }, (_, i) => `LPT${i + 1}`),
+]);
+
+export function sanitizeSubDir(rawSubDir: string): string {
+  let name = String(rawSubDir || '')
+    .trim()
+    .replace(/[. ]+$/g, '')
+    .replace(/\.\.+/g, '_')
+    .replace(/[/\\]/g, '_')
+    .replace(/[\x00-\x1f\x7f<>:"|?*]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[. ]+$/g, '');
+
+  if (!name || name === '.' || name === '..') {
+    name = 'album';
+  }
+
+  const stem = name.split('.', 1)[0].toUpperCase();
+  if (WINDOWS_RESERVED_DIR_NAMES.has(stem)) {
+    name = `_${name}`;
+  }
+
+  if (name.length > 100) {
+    name = name.slice(0, 100).trim().replace(/[. ]+$/g, '') || 'album';
+  }
+  return name;
+}
+
+export function resolveContainedSubDir(
+  destDir: string,
+  subDir?: string,
+  bucket: 'videos' | 'albums' = 'videos'
+): string {
+  const bucketRoot = path.resolve(destDir, bucket);
+  if (!subDir || !subDir.trim()) {
+    return bucketRoot;
+  }
+  const safe = sanitizeSubDir(subDir);
+  const targetResolved = path.resolve(bucketRoot, safe);
+  if (
+    targetResolved !== bucketRoot &&
+    !targetResolved.startsWith(bucketRoot + path.sep)
+  ) {
+    throw new Error(`Invalid sub_dir outside ${bucket} folder: ${subDir}`);
+  }
+  return targetResolved;
+}
+
+function inferExtensionFromJob(job: FullDownloadRow): string {
+  const candidates = [job.output_path, job.title, job.resolved_url, job.page_url];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    try {
+      const pathname = raw.startsWith('http://') || raw.startsWith('https://')
+        ? new URL(raw).pathname
+        : raw;
+      const ext = path.extname(pathname).toLowerCase();
+      if (ext && ext.length <= 10) return ext;
+    } catch {
+      const ext = path.extname(raw).toLowerCase();
+      if (ext && ext.length <= 10) return ext;
+    }
+  }
+  return '';
+}
+
 export class QueueManager {
   private readonly supervisor: SidecarSupervisor;
   private readonly hanimeWorker: HanimeTvWorkerHost;
@@ -141,9 +217,10 @@ export class QueueManager {
 
   enqueue(items: DownloadEnqueueItem[]): DownloadEnqueueResult {
     const settings = this.getSettings();
-    const enqueued: DownloadSummary[] = [];
-    const duplicates: DownloadSummary[] = [];
     const rejected: Array<{ url: string; reason: string }> = [];
+    const batchInputs: InsertDownloadJobInput[] = [];
+    const seenInBatch = new Set<string>();
+    const now = Date.now();
 
     for (const item of items) {
       const url = (item.url || '').trim();
@@ -151,41 +228,52 @@ export class QueueManager {
         rejected.push({ url, reason: 'Invalid URL' });
         continue;
       }
+      if (seenInBatch.has(url)) {
+        continue;
+      }
+      seenInBatch.add(url);
 
-      const existing = getActiveDownloadByUrl(url);
-      if (existing) {
-        duplicates.push(existing);
+      const inferredSite = item.site_name || this.inferSiteName(url);
+      const bucket =
+        item.bucket ?? (inferredSite.toLowerCase() === 'erome' ? 'albums' : 'videos');
+
+      let jobDestDir = path.resolve(settings.destDir, bucket);
+      try {
+        jobDestDir = resolveContainedSubDir(settings.destDir, item.sub_dir, bucket);
+      } catch (err) {
+        rejected.push({ url, reason: err instanceof Error ? err.message : String(err) });
         continue;
       }
 
-      try {
-        const created = insertDownloadJob({
-          id: crypto.randomUUID(),
-          page_url: url,
-          site_name: item.site_name || this.inferSiteName(url),
-          title: item.title || url,
-          thumbnail_url: item.thumbnail_url || '',
-          dest_dir: settings.destDir,
-          priority: item.priority ?? 0,
-          now: Date.now(),
-        });
-        enqueued.push(created);
-        this.emitStateChanged(created);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (msg.includes('UNIQUE constraint')) {
-          const dup = getActiveDownloadByUrl(url);
-          if (dup) {
-            duplicates.push(dup);
-            continue;
-          }
-        }
-        rejected.push({ url, reason: msg });
-      }
+      batchInputs.push({
+        id: crypto.randomUUID(),
+        page_url: url,
+        site_name: inferredSite,
+        title: item.title || url,
+        thumbnail_url: item.thumbnail_url || '',
+        dest_dir: jobDestDir,
+        mode: item.mode,
+        priority: item.priority ?? 0,
+        resolved_url: item.resolved_url,
+        resolved_headers: item.headers,
+        resolved_at: item.resolved_url ? now : 0,
+        now,
+      });
+    }
+
+    const txRes = insertDownloadJobsBatch(batchInputs);
+    const allRejected = [...rejected, ...txRes.rejected];
+
+    if (txRes.enqueued.length > 0) {
+      this.emitBatchChanged(txRes.enqueued);
     }
 
     this.tick();
-    return { enqueued, duplicates, rejected };
+    return {
+      enqueued: txRes.enqueued,
+      duplicates: txRes.duplicates,
+      rejected: allRejected,
+    };
   }
 
   async pause(jobId: string): Promise<DownloadSummary | undefined> {
@@ -273,12 +361,13 @@ export class QueueManager {
   tick(): void {
     if (!this.supervisor.getWsClient().isConnected()) return;
     const settings = this.getSettings();
-    const activeCount = countActiveDownloads();
-    const slots = Math.max(0, settings.maxConcurrentDownloads - activeCount);
-    if (slots === 0) return;
+    const active = countActiveDownloadsByLane();
+    const videoSlots = Math.max(0, settings.maxConcurrentDownloads - active.video);
+    const fileSlots = Math.max(0, MAX_CONCURRENT_FILES - active.file);
 
-    const nextJobs = listNextQueuedDownloads(slots);
-    for (const job of nextJobs) {
+    const nextVideos = videoSlots > 0 ? listNextQueuedByLane('video', videoSlots) : [];
+    const nextFiles = fileSlots > 0 ? listNextQueuedByLane('file', fileSlots) : [];
+    for (const job of [...nextVideos, ...nextFiles]) {
       void this.dispatchJob(job, settings);
     }
   }
@@ -317,6 +406,7 @@ export class QueueManager {
       resolved_url: job.resolved_url || '',
       resolved_headers: parsedHeaders,
       resolved_at: job.resolved_at || 0,
+      extension: job.mode === 'direct_file' ? inferExtensionFromJob(job) : undefined,
     };
 
     try {
@@ -511,6 +601,13 @@ export class QueueManager {
     }
   }
 
+  private emitBatchChanged(summaries: DownloadSummary[]): void {
+    const win = this.getMainWindow();
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('downloads:batchChanged', summaries);
+    }
+  }
+
   private inferSiteName(url: string): string {
     const low = url.toLowerCase();
     if (low.includes('jable.tv') || low.includes('fs1.app')) return 'JableTV';
@@ -519,6 +616,7 @@ export class QueueManager {
     if (low.includes('hanime1')) return 'Hanime1';
     if (low.includes('hanime.tv')) return 'HanimeTV';
     if (low.includes('tnaflix')) return 'TnaFlix';
+    if (low.includes('erome.com')) return 'Erome';
     return 'Video';
   }
 }

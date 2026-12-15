@@ -39,6 +39,7 @@ import {
 import { solveCloudflareChallenge } from './cf/challenge-window';
 import { HanimeTvWorkerHost, resolveHanimeVendorPath } from './extractors/hanimetv-worker';
 import { QueueManager } from './jobs/queue-manager';
+import { registerEromeIpcHandlers } from './erome/erome-ipc';
 import { launchExternalPlayer } from './media/external-player';
 import { buildThumbUrl, registerThumbProtocol, ThumbCacheManager } from './media/thumb-protocol';
 import { SidecarSupervisor } from './sidecar/supervisor';
@@ -71,6 +72,15 @@ protocol.registerSchemesAsPrivileged([
       stream: true,
     },
   },
+  {
+    scheme: 'media',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+    },
+  },
 ]);
 
 function mapCardThumb(card: VideoCard, fallbackSite: string): VideoCard {
@@ -88,6 +98,7 @@ function siteKeyFromName(siteName: string): string {
   if (s.includes('hanime1')) return 'hanime1';
   if (s.includes('hanimetv') || s.includes('hanime.tv')) return 'hanimetv';
   if (s.includes('tnaflix')) return 'tnaflix';
+  if (s.includes('erome')) return 'erome';
   return s;
 }
 
@@ -431,7 +442,10 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     'preview:start',
-    async (_event, args: { url: string; resolutionPref?: string }): Promise<PreviewSessionInfo> => {
+    async (
+      _event,
+      args: { url: string; resolutionPref?: string; directUrl?: string; referer?: string }
+    ): Promise<PreviewSessionInfo> => {
       if (!supervisor) throw new Error('Sidecar supervisor not initialized');
       const port = supervisor.getStatus().port;
       if (!port || !supervisor.getWsClient().isConnected()) {
@@ -451,6 +465,8 @@ function registerIpcHandlers(): void {
           page_url: args.url,
           resolution_pref: pref,
           prefetch_count: 2,
+          direct_url: args.directUrl,
+          referer: args.referer,
         }, 30_000)
       );
       return {
@@ -526,6 +542,11 @@ app.whenReady().then(() => {
     getAuthToken: () => supervisor?.getAuthToken() ?? '',
   });
   registerThumbProtocol(thumbManager);
+  registerEromeIpcHandlers({
+    ipcMain,
+    getSupervisor: () => supervisor,
+    runWithCfRetry,
+  });
 
   hanimeWorker = new HanimeTvWorkerHost(
     path.join(__dirname, 'hanimetv-worker.js'),

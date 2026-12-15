@@ -13,6 +13,7 @@ function siteKeyFromHost(host: string): string {
   if (h.includes('hanime1')) return 'hanime1';
   if (h.includes('hanime.tv')) return 'hanimetv';
   if (h.includes('tnaflix')) return 'tnaflix';
+  if (h.includes('erome.com')) return 'erome';
   return h;
 }
 
