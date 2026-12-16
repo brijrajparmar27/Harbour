@@ -6,7 +6,7 @@ from Crypto.Cipher import AES
 
 T = TypeVar("T")
 
-_cpu_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="surfer-cpu")
+_cpu_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="harbour-cpu")
 
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 

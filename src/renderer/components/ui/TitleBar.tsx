@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Minus, Moon, Square, Sun, X, Copy } from 'lucide-react';
 import type { SidecarStatus } from '../../../shared/ipc';
-import harborLogoBlue from '../../assets/harbor-logo-blue.png';
-import harborLogoWhite from '../../assets/harbor-logo-white.png';
+import harbourLogoBlue from '../../assets/harbour-logo-blue.png';
+import harbourLogoWhite from '../../assets/harbour-logo-white.png';
 
 interface TitleBarProps {
   title: string;
@@ -62,8 +62,8 @@ export function TitleBar({
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
         <img
-          src={theme === 'dark' ? harborLogoWhite : harborLogoBlue}
-          alt="Harbor"
+          src={theme === 'dark' ? harbourLogoWhite : harbourLogoBlue}
+          alt="Harbour"
           style={{
             width: 24,
             height: 24,

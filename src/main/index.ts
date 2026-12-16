@@ -138,7 +138,7 @@ function createMainWindow(whenReadyMs: number): BrowserWindow {
     minWidth: 960,
     minHeight: 620,
     show: false,
-    title: 'Harbor',
+    title: 'Harbour',
     ...(iconPath ? { icon: iconPath } : {}),
     ...(isMac
       ? {
@@ -523,7 +523,7 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('legacy:import', async (): Promise<LegacyImportResult> => {
-    const defaultDestDir = path.join(app.getPath('downloads'), 'Harbor');
+    const defaultDestDir = path.join(app.getPath('downloads'), 'Harbour');
     const result = runLegacyMigration({ defaultDestDir, force: true });
     if (supervisor?.getWsClient().isConnected()) {
       await supervisor.replaySyncConfig();
@@ -604,7 +604,7 @@ function registerIpcHandlers(): void {
   });
 }
 
-app.setName('Harbor');
+app.setName('Harbour');
 
 app.whenReady().then(() => {
   const whenReadyMs = Date.now();
@@ -615,7 +615,7 @@ app.whenReady().then(() => {
 
   const dbStart = Date.now();
   initDatabase(app.getPath('userData'));
-  const defaultDestDir = path.join(app.getPath('downloads'), 'Harbor');
+  const defaultDestDir = path.join(app.getPath('downloads'), 'Harbour');
   try {
     const migRes = runLegacyMigration({ defaultDestDir });
     if (migRes.migrated) {

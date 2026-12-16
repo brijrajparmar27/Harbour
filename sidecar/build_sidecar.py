@@ -1,4 +1,4 @@
-"""Repeatable PyInstaller --onedir build script for the Surfer Python sidecar."""
+"""Repeatable PyInstaller --onedir build script for the Harbour Python sidecar."""
 
 import os
 import shutil
@@ -25,7 +25,7 @@ def main() -> int:
             raise RuntimeError("pyinstaller not found in .venv or PATH")
         pyinstaller_bin = Path(found)
 
-    with tempfile.TemporaryDirectory(prefix="surfer-pyinstaller-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="harbour-pyinstaller-") as tmp:
         tmp_path = Path(tmp)
         dist_path = tmp_path / "dist"
         work_path = tmp_path / "work"

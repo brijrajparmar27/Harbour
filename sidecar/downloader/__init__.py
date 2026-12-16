@@ -1,1 +1,1 @@
-# Downloader package for Surfer Python sidecar
+# Downloader package for Harbour Python sidecar

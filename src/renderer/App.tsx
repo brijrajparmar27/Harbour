@@ -25,7 +25,7 @@ import type {
   SiteProbeResult,
   VideoCard,
 } from '../shared/ipc';
-import type { HarborApi } from '../preload/index';
+import type { HarbourApi } from '../preload/index';
 import { SplashScreen } from './components/SplashScreen';
 import { VideoGrid } from './components/VideoGrid';
 import { Select } from './components/ui/Select';
@@ -38,7 +38,7 @@ import { useTelemetryStore } from './stores/telemetry-store';
 
 declare global {
   interface Window {
-    api: HarborApi;
+    api: HarbourApi;
   }
 }
 
@@ -104,7 +104,10 @@ export function App(): React.ReactElement {
   const [tab, setTab] = useState<NavTab>('browse');
   const [sidebarHovered, setSidebarHovered] = useState(false);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    const saved = localStorage.getItem('harbor-theme') ?? localStorage.getItem('surfer-theme');
+    const saved =
+      localStorage.getItem('harbour-theme') ??
+      localStorage.getItem('harbor-theme') ??
+      localStorage.getItem('surfer-theme');
     return saved === 'light' ? 'light' : 'dark';
   });
   const [sidecar, setSidecar] = useState<SidecarStatus | null>(null);
@@ -116,7 +119,7 @@ export function App(): React.ReactElement {
     } else {
       root.classList.remove('dark');
     }
-    localStorage.setItem('harbor-theme', theme);
+    localStorage.setItem('harbour-theme', theme);
   }, [theme]);
 
   const [site, setSite] = useState('all');
@@ -606,7 +609,7 @@ export function App(): React.ReactElement {
   );
 
   const tabTitles: Record<NavTab, { title: string; subtitle: string }> = {
-    browse: { title: 'Harbor', subtitle: 'Discover & stream across platforms' },
+    browse: { title: 'Harbour', subtitle: 'Discover & stream across platforms' },
     erome: { title: 'Erome', subtitle: 'Albums & media collections' },
     bookmarks: { title: 'Bookmarks', subtitle: 'Saved library' },
     history: { title: 'History', subtitle: 'Recently watched' },

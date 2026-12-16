@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Check, RefreshCw, ShieldAlert, X } from 'lucide-react';
 import type { SidecarStatus, SiteInfo, SiteProbeResult } from '../../shared/ipc';
-import harborLogoWhite from '../assets/harbor-logo-white.png';
+import harbourLogoWhite from '../assets/harbour-logo-white.png';
 import { WindowsBootSpinner } from './WindowsBootSpinner';
 
 interface SplashScreenProps {
@@ -91,8 +91,8 @@ export function SplashScreen({
             }}
           >
             <img
-              src={harborLogoWhite}
-              alt="Harbor"
+              src={harbourLogoWhite}
+              alt="Harbour"
               style={{
                 width: 38,
                 height: 38,
@@ -110,7 +110,7 @@ export function SplashScreen({
               color: 'var(--text-primary)',
             }}
           >
-            Harbor
+            Harbour
           </h1>
 
           <div

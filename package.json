@@ -1,8 +1,8 @@
 {
-  "name": "harbor",
+  "name": "harbour",
   "version": "0.1.0",
   "private": true,
-  "description": "Harbor Electron desktop media streaming and download application",
+  "description": "Harbour Electron desktop media streaming and download application",
   "main": "./out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",

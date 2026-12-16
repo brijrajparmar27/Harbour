@@ -148,7 +148,7 @@ export function runLegacyMigration(opts?: {
   }
 
   const legacyDir = opts?.legacyDir ?? resolveLegacyDataDir();
-  const defaultDestDir = opts?.defaultDestDir ?? path.join(os.homedir(), 'Downloads', 'Harbor');
+  const defaultDestDir = opts?.defaultDestDir ?? path.join(os.homedir(), 'Downloads', 'Harbour');
 
   const prefs = readJsonWithFallback(
     path.join(legacyDir, 'ui_prefs.json'),

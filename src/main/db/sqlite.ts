@@ -130,10 +130,13 @@ CREATE TABLE IF NOT EXISTS thumb_index (
 );
 `;
 
-function migrateLegacySurferDb(userDataPath: string, targetDbPath: string): void {
+function migrateLegacyDb(userDataPath: string, targetDbPath: string): void {
   if (fs.existsSync(targetDbPath)) return;
   const parentDir = path.dirname(userDataPath);
   const candidates = [
+    path.join(userDataPath, 'harbor.db'),
+    path.join(parentDir, 'harbor', 'harbor.db'),
+    path.join(parentDir, 'Harbor', 'harbor.db'),
     path.join(userDataPath, 'surfer.db'),
     path.join(parentDir, 'surfer', 'surfer.db'),
     path.join(parentDir, 'Surfer', 'surfer.db'),
@@ -154,8 +157,8 @@ export function initDatabase(userDataPath: string): Database.Database {
   if (dbInstance) return dbInstance;
 
   fs.mkdirSync(userDataPath, { recursive: true });
-  const dbPath = path.join(userDataPath, 'harbor.db');
-  migrateLegacySurferDb(userDataPath, dbPath);
+  const dbPath = path.join(userDataPath, 'harbour.db');
+  migrateLegacyDb(userDataPath, dbPath);
   const db = new Database(dbPath);
 
   db.exec(PRAGMAS_SQL);

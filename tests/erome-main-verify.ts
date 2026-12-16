@@ -59,7 +59,7 @@ async function run(): Promise<void> {
   assert.equal(sanitizeSubDir('Folder Name...  '), 'Folder Name');
   assert.ok(sanitizeSubDir('x'.repeat(150)).length <= 100);
 
-  const baseDir = path.join(os.tmpdir(), 'surfer-dest-test');
+  const baseDir = path.join(os.tmpdir(), 'harbour-dest-test');
   const resolvedAlbum = resolveContainedSubDir(baseDir, '../evil/../../etc', 'albums');
   assert.ok(resolvedAlbum.startsWith(path.join(path.resolve(baseDir), 'albums') + path.sep));
   assert.equal(path.dirname(resolvedAlbum), path.join(path.resolve(baseDir), 'albums'));
@@ -115,7 +115,7 @@ async function run(): Promise<void> {
   }
 
   // 4. Test atomic batch enqueue + dual-lane concurrency in QueueManager
-  const tmpDbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'surfer-qm-'));
+  const tmpDbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'harbour-qm-'));
   try {
     initDatabase(tmpDbDir);
 

@@ -1,5 +1,5 @@
-appId: com.harbor.app
-productName: Harbor
+appId: com.harbour.app
+productName: Harbour
 directories:
   buildResources: resources
   output: dist
