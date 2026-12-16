@@ -8,13 +8,13 @@
 
 ## Features
 
-- **Multi-Platform Browse & Search** — Discover and search across JableTV, MissAV, SupJav, Hanime1, HanimeTV, and TnaFlix from a unified interface with automatic mirror fallback and startup availability checks.
-- **Erome Albums & Bulk Media** — Browse trending feeds, search albums or creator profiles, inspect album media (videos and images), and batch-download entire albums into organized folders (`<Download Dir>/albums/<album>/`).
+- **Category-Based Multi-Platform Browse & Search** — Discover and search across **15 platforms** organized into **JAV** (JableTV, MissAV, SupJav, JavBangers, PigAV), **Hentai** (Hanime1, HanimeTV, HentaiMama), and **Classic** (TnaFlix, Eporner, SpankBang, RedTube, YouPorn), with per-platform enable/disable toggles in Settings, automatic mirror fallback, and startup/on-demand availability checks.
+- **Erome & Coomer Albums** — Dedicated **Albums** view supporting **Erome** (trending feeds, album/profile search, video/image inspection, batch album downloads into `<Download Dir>/albums/<album>/`) and **Coomer** (creator discovery, creator profiles, post media galleries, and batch downloads).
 - **Built-In Preview Proxy & External Players** — Stream HLS and direct MP4 media inside the app via `hls.js` backed by a local sidecar preview proxy (with a 64 MB LRU segment cache and lookahead prefetching), or hand off playback to **mpv**, **IINA** (macOS), **VLC**, or a custom executable.
 - **Dual-Lane Download Manager** — Concurrent downloads separated into video and direct-file lanes with per-job speed/progress telemetry, pause/resume/cancel, checkpoint recovery across restarts, AES-128-CBC TS decryption, fake PNG/TS header stripping, and FFmpeg remuxing with optional `-movflags +faststart`.
 - **Preview Auto-Yield QoS** — Automatically throttles bulk download concurrency while a live preview stream is buffering or fetching segments, then restores full throughput once buffered or paused.
 - **Bookmarks & Watch History** — Local SQLite library with FTS5 trigram full-text search across titles, codes, actresses, and tags, plus recent viewing history.
-- **Cloudflare Challenge Support** — Opens an isolated `persist:cf` verification window when a site requires a Cloudflare clearance check and syncs the resulting session cookies and user agent to the sidecar.
+- **Cloudflare Challenge Support** — Opens an isolated `persist:cf` verification window when a site requires a Cloudflare clearance check (triggerable from the startup splash screen or directly from `CF`-badged platforms in the browse dropdown), waits for clearance to complete, and syncs the resulting session cookies and user agent to the sidecar.
 - **Proxy & Legacy Migration** — Supports direct, system, or custom HTTP/HTTPS/SOCKS5 proxies, light and dark themes, and non-destructive import of legacy FetchJAV data (`~/FetchJAV` or `%APPDATA%/FetchJAV`) as well as older `harbor.db` / `surfer.db` databases.
 
 ---
@@ -85,7 +85,7 @@ On Windows, replace `.venv/bin/...` with `.venv\Scripts\...`.
 ### Python Sidecar Tests
 
 ```bash
-.venv/bin/python -m pytest sidecar/tests/test_erome.py
+.venv/bin/python -m pytest sidecar/tests
 ```
 
 ### Main Process Verification
@@ -126,10 +126,10 @@ harbour/
 │   ├── erome_service.py      # Erome feed/album handlers & /internal/media proxy
 │   ├── build_sidecar.py      # PyInstaller --onedir build script
 │   ├── downloader/           # HLS, MP4 range, direct-file engines & telemetry hub
-│   ├── sites/                # Site adapters, mirror handling, metadata fetcher
-│   └── tests/                # Pytest suite
+│   ├── sites/                # Site adapters, manifest/rate limits, mirror handling, metadata fetcher
+│   └── tests/                # Pytest suite (adapters, Erome, Coomer, manifest/limiter)
 ├── src/
-│   ├── main/                 # Electron main process (DB, queue, sidecar supervisor, CF, protocols)
+│   ├── main/                 # Electron main process (DB, queue, sidecar supervisor, CF, Erome/Coomer IPC, protocols)
 │   ├── preload/              # Context-isolated window.api bridge (HarbourApi)
 │   ├── renderer/             # React UI (pages, components, Zustand stores, CSS)
 │   └── shared/               # Shared IPC and WebSocket protocol TypeScript types

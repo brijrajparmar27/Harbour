@@ -28,6 +28,66 @@ export function solveCloudflareChallenge(
   return promise;
 }
 
+function buildLoadUrl(host: string, targetUrl: string): string {
+  if (targetUrl.startsWith('http')) {
+    try {
+      const parsed = new URL(targetUrl);
+      parsed.hostname = host;
+      return parsed.toString();
+    } catch {
+      return `https://${host}/`;
+    }
+  }
+  return `https://${host}/`;
+}
+
+function domainMatchesHost(cookieDomain: string | undefined, host: string): boolean {
+  const normalizedCookie = (cookieDomain ?? '').toLowerCase().replace(/^\./, '');
+  const normalizedHost = host.toLowerCase().replace(/^www\./, '');
+  if (!normalizedCookie || !normalizedHost) return false;
+  return (
+    normalizedCookie === normalizedHost ||
+    normalizedHost.endsWith(`.${normalizedCookie}`) ||
+    normalizedCookie.endsWith(`.${normalizedHost}`)
+  );
+}
+
+async function clearStaleCfClearance(
+  cfSession: Electron.Session,
+  host: string
+): Promise<void> {
+  try {
+    const existing = await cfSession.cookies.get({ name: 'cf_clearance' });
+    for (const c of existing) {
+      if (domainMatchesHost(c.domain, host)) {
+        const cookieDomain = (c.domain ?? '').toLowerCase().replace(/^\./, '');
+        const protocol = c.secure ? 'https' : 'http';
+        await cfSession.cookies.remove(`${protocol}://${cookieDomain}${c.path || '/'}`, c.name);
+      }
+    }
+  } catch {
+    // Ignore cookie cleanup errors
+  }
+}
+
+async function isChallengePageActive(win: Electron.BrowserWindow): Promise<boolean> {
+  if (win.isDestroyed()) return false;
+  try {
+    return await win.webContents.executeJavaScript(`(() => {
+      const title = (document.title || '').trim();
+      if (/^just a moment/i.test(title) || /attention required/i.test(title)) {
+        return true;
+      }
+      if (document.querySelector('#challenge-running, #challenge-form, .cf-browser-verification, #cf-challenge-running')) {
+        return true;
+      }
+      return false;
+    })()`);
+  } catch {
+    return false;
+  }
+}
+
 async function runChallengeWindow(
   host: string,
   targetUrl: string,
@@ -35,10 +95,16 @@ async function runChallengeWindow(
 ): Promise<void> {
   const cfSession = session.fromPartition(CF_PARTITION);
   const siteKey = siteRegistry.siteKeyFromHost(host);
-  const loadUrl = targetUrl.startsWith('http') ? targetUrl : `https://${host}/`;
+  const loadUrl = buildLoadUrl(host, targetUrl);
+
+  // Clear any stale cf_clearance for this host so did-finish-load doesn't immediately
+  // close the window with the same rejected cookie that triggered CF_CHALLENGE_REQUIRED.
+  await clearStaleCfClearance(cfSession, host);
 
   return new Promise<void>((resolve, reject) => {
     let settled = false;
+    let sawNewCfCookie = false;
+    let postCookieTimer: ReturnType<typeof setTimeout> | null = null;
     const win = new BrowserWindow({
       width: 960,
       height: 720,
@@ -53,6 +119,10 @@ async function runChallengeWindow(
     });
 
     const cleanup = () => {
+      if (postCookieTimer) {
+        clearTimeout(postCookieTimer);
+        postCookieTimer = null;
+      }
       cfSession.cookies.removeListener('changed', onCookieChanged);
       if (!win.isDestroyed()) {
         win.removeListener('closed', onClosed);
@@ -97,6 +167,19 @@ async function runChallengeWindow(
       }
     };
 
+    const tryFinishIfCleared = async () => {
+      if (settled || !sawNewCfCookie) return;
+      try {
+        const cookies = await cfSession.cookies.get({ name: 'cf_clearance' });
+        const match = cookies.find((c) => domainMatchesHost(c.domain, host));
+        if (!match?.value) return;
+        if (await isChallengePageActive(win)) return;
+        void persistAndFinish(match.value);
+      } catch {
+        // Ignore cookie/page check errors
+      }
+    };
+
     const onCookieChanged = (
       _event: Electron.Event,
       cookie: Electron.Cookie,
@@ -104,8 +187,13 @@ async function runChallengeWindow(
       removed: boolean
     ) => {
       if (removed) return;
-      if (cookie.name === 'cf_clearance' && (cookie.domain ?? '').toLowerCase().includes(host.replace(/^www\./, ''))) {
-        void persistAndFinish(cookie.value);
+      if (cookie.name === 'cf_clearance' && cookie.value && domainMatchesHost(cookie.domain, host)) {
+        sawNewCfCookie = true;
+        if (postCookieTimer) clearTimeout(postCookieTimer);
+        // Wait for did-finish-load after CF redirects, or check shortly if no navigation occurs.
+        postCookieTimer = setTimeout(() => {
+          void tryFinishIfCleared();
+        }, 1200);
       }
     };
 
@@ -119,19 +207,8 @@ async function runChallengeWindow(
     cfSession.cookies.on('changed', onCookieChanged);
     win.on('closed', onClosed);
 
-    win.webContents.on('did-finish-load', async () => {
-      if (settled) return;
-      try {
-        const cookies = await cfSession.cookies.get({ name: 'cf_clearance' });
-        const match = cookies.find((c) =>
-          (c.domain ?? '').toLowerCase().includes(host.replace(/^www\./, ''))
-        );
-        if (match?.value) {
-          void persistAndFinish(match.value);
-        }
-      } catch {
-        // Ignore cookie check errors
-      }
+    win.webContents.on('did-finish-load', () => {
+      void tryFinishIfCleared();
     });
 
     void win.loadURL(loadUrl);

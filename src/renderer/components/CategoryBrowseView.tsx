@@ -61,6 +61,8 @@ interface CategoryBrowseViewProps {
   sites: SiteInfo[];
   totalCategorySites: number;
   probeResults: Record<string, SiteProbeResult>;
+  verifyingSite: string | null;
+  onVerifyCf: (siteKey: string) => void;
   sidecarReady: boolean;
   showSplash: boolean;
   isActive: boolean;
@@ -85,6 +87,8 @@ export function CategoryBrowseView({
   sites,
   totalCategorySites,
   probeResults,
+  verifyingSite,
+  onVerifyCf,
   sidecarReady,
   showSplash,
   isActive,
@@ -148,7 +152,7 @@ export function CategoryBrowseView({
       return;
     }
     const probe = probeResults[site];
-    if (probe && probe.status !== 'checking' && !probe.available) {
+    if (verifyingSite !== site && probe && probe.status !== 'checking' && !probe.available) {
       updateState((prev) => ({
         ...prev,
         site: 'all',
@@ -156,19 +160,24 @@ export function CategoryBrowseView({
         page: 1,
       }));
     }
-  }, [site, sites, availableSites, probeResults, updateState]);
+  }, [site, sites, availableSites, probeResults, verifyingSite, updateState]);
 
   const categoriesQuery = useQuery({
     queryKey: ['categories', site],
     queryFn: () => window.api.getCategories(site),
-    enabled: isActive && sidecarReady && site !== 'all' && sites.some((s) => s.key === site),
+    enabled:
+      isActive &&
+      sidecarReady &&
+      site !== 'all' &&
+      verifyingSite !== site &&
+      availableSites.some((s) => s.key === site),
   });
 
   const browseTargetSites = useMemo(() => {
     if (!isActive || isSearching) return [];
     if (site === 'all') return availableSites.map((s) => s.key);
-    return sites.some((s) => s.key === site) ? [site] : [];
-  }, [isActive, isSearching, site, sites, availableSites]);
+    return availableSites.some((s) => s.key === site) ? [site] : [];
+  }, [isActive, isSearching, site, availableSites]);
 
   const effectiveCategoryUrl = site === 'all' ? '' : categoryUrl;
 
@@ -213,22 +222,27 @@ export function CategoryBrowseView({
           page,
         });
       },
-      enabled: isActive && !isSearching && !showSplash && (sidecarReady || Boolean(siteKey)),
+      enabled:
+        isActive &&
+        !isSearching &&
+        !showSplash &&
+        verifyingSite !== siteKey &&
+        (sidecarReady || Boolean(siteKey)),
     })),
   });
 
   const searchTargetSites = useMemo(() => {
     if (!isActive || !isSearching) return [];
     if (site === 'all') return availableSites.map((s) => s.key);
-    return sites.some((s) => s.key === site) ? [site] : [];
-  }, [isActive, isSearching, site, sites, availableSites]);
+    return availableSites.some((s) => s.key === site) ? [site] : [];
+  }, [isActive, isSearching, site, availableSites]);
 
   const searchQueries = useQueries({
     queries: searchTargetSites.map((siteKey) => ({
       queryKey: ['search', siteKey, debouncedSearch, page] as const,
       queryFn: (): Promise<SearchResult> =>
         window.api.searchVideos({ site: siteKey, query: debouncedSearch, page }),
-      enabled: isActive && isSearching && !showSplash && sidecarReady,
+      enabled: isActive && isSearching && !showSplash && sidecarReady && verifyingSite !== siteKey,
     })),
   });
 
@@ -243,13 +257,16 @@ export function CategoryBrowseView({
     return lists.length === 1 ? lists[0] : interleaveLists(lists);
   }, [activeQueries]);
 
+  const isVerifyingCurrentSite = Boolean(verifyingSite && site === verifyingSite);
   const hasMore = activeQueries.some((q) => q.data?.has_more);
   const isInitialLoading =
-    activeTargetSites.length > 0 &&
-    activeBrowseItems.length === 0 &&
-    activeQueries.some((q) => q.isLoading);
+    isVerifyingCurrentSite ||
+    (activeTargetSites.length > 0 &&
+      activeBrowseItems.length === 0 &&
+      activeQueries.some((q) => q.isLoading));
   const pendingCount = activeQueries.filter((q) => q.isFetching).length;
   const allQueriesErrored =
+    !isVerifyingCurrentSite &&
     activeTargetSites.length > 0 &&
     activeBrowseItems.length === 0 &&
     activeQueries.every((q) => q.isError);
@@ -375,14 +392,21 @@ export function CategoryBrowseView({
         <Select
           ariaLabel="Platform"
           value={site}
-          onChange={(nextSite) =>
+          onChange={(nextSite) => {
             updateState((prev) => ({
               ...prev,
               site: nextSite,
               categoryUrl: '',
               page: 1,
-            }))
-          }
+            }));
+            if (
+              nextSite !== 'all' &&
+              probeResults[nextSite]?.status === 'cf_required' &&
+              verifyingSite !== nextSite
+            ) {
+              onVerifyCf(nextSite);
+            }
+          }}
           height={40}
           options={[
             {
@@ -392,16 +416,20 @@ export function CategoryBrowseView({
             },
             ...sites.map((s) => {
               const probe = probeResults[s.key];
+              const isCf = probe?.status === 'cf_required';
               const unavailable = Boolean(probe && probe.status !== 'checking' && !probe.available);
               return {
                 value: s.key,
                 label: s.name,
-                disabled: unavailable,
-                badge: unavailable
-                  ? probe?.status === 'cf_required'
-                    ? 'CF'
-                    : 'Offline'
-                  : undefined,
+                disabled: unavailable && !isCf,
+                badge:
+                  verifyingSite === s.key
+                    ? 'Verifying'
+                    : unavailable
+                      ? isCf
+                        ? 'CF'
+                        : 'Offline'
+                      : undefined,
               };
             }),
           ]}
@@ -565,15 +593,17 @@ export function CategoryBrowseView({
           onCancelDownload={onCancelDownload}
           scrollResetKey={`${category}|${site}|${effectiveCategoryUrl}|${debouncedSearch}|${page}|${resetNonce}`}
           emptyMessage={
-            isInitialLoading
-              ? isSearching
-                ? 'Searching…'
-                : 'Loading videos…'
-              : availableSites.length === 0
-                ? `No ${categoryLabel} platforms are currently available. Click the check button to retry.`
-                : isSearching
-                  ? 'No matching videos.'
-                  : 'No videos returned.'
+            isVerifyingCurrentSite
+              ? 'Waiting for Cloudflare verification…'
+              : isInitialLoading
+                ? isSearching
+                  ? 'Searching…'
+                  : 'Loading videos…'
+                : availableSites.length === 0
+                  ? `No ${categoryLabel} platforms are currently available. Click the check button to retry.`
+                  : isSearching
+                    ? 'No matching videos.'
+                    : 'No videos returned.'
           }
           footer={
             (activeBrowseItems.length > 0 || page > 1) && (

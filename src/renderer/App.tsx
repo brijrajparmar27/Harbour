@@ -287,11 +287,18 @@ export function App(): React.ReactElement {
     async (siteKey: string) => {
       setVerifyingSite(siteKey);
       try {
-        await window.api.fetchBrowse({ site: siteKey, url: '', page: 1, forceRefresh: true });
+        const browseRes = await window.api.fetchBrowse({
+          site: siteKey,
+          url: '',
+          page: 1,
+          forceRefresh: true,
+        });
         const recheck = await window.api.probeSite(siteKey);
         setProbeResults((prev) => ({ ...prev, [siteKey]: recheck }));
-        if (recheck.available && recheck.browseResult) {
-          queryClient.setQueryData(['browse', siteKey, '', 1], recheck.browseResult);
+        const resultToCache =
+          recheck.available && recheck.browseResult ? recheck.browseResult : browseRes;
+        if (resultToCache) {
+          queryClient.setQueryData(['browse', siteKey, '', 1], resultToCache);
         }
       } catch {
         // Ignore user-cancelled CF window
@@ -688,6 +695,8 @@ export function App(): React.ReactElement {
                   ).length
                 }
                 probeResults={probeResults}
+                verifyingSite={verifyingSite}
+                onVerifyCf={(sKey) => void handleVerifyCfSite(sKey)}
                 sidecarReady={sidecarReady}
                 showSplash={showSplash}
                 isActive={!previewVideo}
