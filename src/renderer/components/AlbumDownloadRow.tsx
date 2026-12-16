@@ -327,8 +327,7 @@ export const AlbumDownloadRow = React.memo(function AlbumDownloadRow({
         <div
           style={{
             marginTop: 4,
-            paddingTop: 10,
-            borderTop: '1px solid var(--border-hairline)',
+            paddingTop: 4,
             display: 'flex',
             flexDirection: 'column',
             gap: 8,

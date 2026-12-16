@@ -55,9 +55,8 @@ export function TitleBar({
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
-        paddingLeft: isMac ? 88 : 20,
-        paddingRight: 16,
-        borderBottom: '1px solid var(--border-hairline)',
+        paddingLeft: 16,
+        paddingRight: 20,
         userSelect: 'none',
       }}
     >

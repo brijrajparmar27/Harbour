@@ -81,18 +81,16 @@ export function SettingsPage(): React.ReactElement {
       }}
     >
       <div
-        className="card-theme smooth-corners"
         style={{
           flexShrink: 0,
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
           gap: 12,
-          padding: '10px 16px',
-          borderRadius: 20,
+          padding: '2px 2px',
         }}
       >
-        <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600, color: 'var(--text-primary)' }}>
+        <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600, color: 'var(--text-primary)' }}>
           Preferences
         </h2>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -113,19 +111,19 @@ export function SettingsPage(): React.ReactElement {
         </div>
       </div>
 
-      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', paddingRight: 4, paddingBottom: 16 }}>
+      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', paddingRight: 4, paddingBottom: 24 }}>
         <div
           style={{
             width: '100%',
-            maxWidth: 860,
-            margin: '0 auto',
+            maxWidth: 820,
             display: 'flex',
             flexDirection: 'column',
-            gap: 16,
+            gap: 28,
+            paddingTop: 8,
           }}
         >
 
-        <section className="card-theme smooth-corners" style={cardStyle}>
+        <section style={sectionStyle}>
           <div style={sectionTitleStyle}>Downloads & Remux</div>
 
           <label style={fieldLabelStyle}>
@@ -203,7 +201,7 @@ export function SettingsPage(): React.ReactElement {
           </div>
         </section>
 
-        <section className="card-theme smooth-corners" style={cardStyle}>
+        <section style={sectionStyle}>
           <div style={sectionTitleStyle}>Network & Proxy</div>
 
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14 }}>
@@ -239,7 +237,7 @@ export function SettingsPage(): React.ReactElement {
           </div>
         </section>
 
-        <section className="card-theme smooth-corners" style={cardStyle}>
+        <section style={sectionStyle}>
           <div style={sectionTitleStyle}>External Player</div>
 
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14 }}>
@@ -284,7 +282,7 @@ export function SettingsPage(): React.ReactElement {
           </div>
         </section>
 
-        <section className="card-theme smooth-corners" style={cardStyle}>
+        <section style={sectionStyle}>
           <div style={sectionTitleStyle}>Legacy Data Migration</div>
           <div style={{ fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
             Import bookmarks, favorite tags, history, Cloudflare sessions, and download queue items from
@@ -318,12 +316,10 @@ export function SettingsPage(): React.ReactElement {
   );
 }
 
-const cardStyle: React.CSSProperties = {
-  borderRadius: 28,
-  padding: 24,
+const sectionStyle: React.CSSProperties = {
   display: 'flex',
   flexDirection: 'column',
-  gap: 16,
+  gap: 14,
 };
 
 const sectionTitleStyle: React.CSSProperties = {

@@ -26,7 +26,6 @@ import type {
   VideoCard,
 } from '../shared/ipc';
 import type { HarborApi } from '../preload/index';
-import { PreviewModal } from './components/PreviewModal';
 import { SplashScreen } from './components/SplashScreen';
 import { VideoGrid } from './components/VideoGrid';
 import { Select } from './components/ui/Select';
@@ -34,6 +33,7 @@ import { TitleBar } from './components/ui/TitleBar';
 import { DownloadsPage } from './pages/DownloadsPage';
 import { EromePage } from './pages/EromePage';
 import { SettingsPage } from './pages/SettingsPage';
+import { VideoPlayerPage } from './pages/VideoPlayerPage';
 import { useTelemetryStore } from './stores/telemetry-store';
 
 declare global {
@@ -129,6 +129,10 @@ export function App(): React.ReactElement {
   const [bookmarkQuery, setBookmarkQuery] = useState('');
   const [downloads, setDownloads] = useState<DownloadSummary[]>([]);
   const [previewVideo, setPreviewVideo] = useState<VideoCard | null>(null);
+  const [browseResetNonce, setBrowseResetNonce] = useState(0);
+  const [eromeResetNonce, setEromeResetNonce] = useState(0);
+  const [bookmarksResetNonce, setBookmarksResetNonce] = useState(0);
+  const [historyResetNonce, setHistoryResetNonce] = useState(0);
 
   const [showSplash, setShowSplash] = useState(true);
   const [probeResults, setProbeResults] = useState<Record<string, SiteProbeResult>>({});
@@ -493,6 +497,29 @@ export function App(): React.ReactElement {
     setPage(1);
   };
 
+  const handleSidebarNav = (id: NavTab) => {
+    setPreviewVideo(null);
+    if (tab === id) {
+      if (id === 'browse') {
+        setSite('all');
+        setCategoryUrl('');
+        setPage(1);
+        setSearchInput('');
+        setDebouncedSearch('');
+        setBrowseResetNonce((n) => n + 1);
+      } else if (id === 'erome') {
+        setEromeResetNonce((n) => n + 1);
+      } else if (id === 'bookmarks') {
+        setBookmarkQuery('');
+        setBookmarksResetNonce((n) => n + 1);
+      } else if (id === 'history') {
+        setHistoryResetNonce((n) => n + 1);
+      }
+      return;
+    }
+    setTab(id);
+  };
+
   const categories = categoriesQuery.data ?? [];
   const activeQueries = isSearching ? searchQueries : browseQueries;
   const activeTargetSites = isSearching ? searchTargetSites : browseTargetSites;
@@ -587,108 +614,172 @@ export function App(): React.ReactElement {
     settings: { title: 'Settings', subtitle: 'Engine, paths & preferences' },
   };
 
+  const isMac = window.api.platform === 'darwin';
+
   return (
     <div
       className="app-canvas"
       style={{
         display: 'flex',
-        flexDirection: 'column',
+        flexDirection: 'row',
         width: '100%',
         height: '100vh',
         overflow: 'hidden',
+        position: 'relative',
       }}
     >
-      <TitleBar
-        title={tabTitles[tab].title}
-        subtitle={tabTitles[tab].subtitle}
-        sidecar={sidecar}
-        theme={theme}
-        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-        activeDownloadsCount={activeDownloadsCount}
-        onOpenDownloads={() => setTab('downloads')}
-      />
-
-      <div style={{ flex: 1, display: 'flex', minHeight: 0, position: 'relative' }}>
-        <div style={{ width: 76, flexShrink: 0, position: 'relative', zIndex: 40, padding: '14px 0 14px 14px' }}>
-          <aside
-            onMouseEnter={() => setSidebarHovered(true)}
-            onMouseLeave={() => setSidebarHovered(false)}
-            className="card-glass smooth-corners"
-            style={{
-              position: 'absolute',
-              top: 14,
-              left: 14,
-              bottom: 14,
-              width: sidebarHovered ? 210 : 62,
-              borderRadius: 24,
-              display: 'flex',
-              flexDirection: 'column',
-              padding: sidebarHovered ? 12 : '12px 10px',
-              gap: 6,
-              overflow: 'hidden',
-              transition: 'width 180ms cubic-bezier(0.16, 1, 0.3, 1), padding 180ms ease, box-shadow 180ms ease',
-              boxShadow: sidebarHovered ? '0 16px 40px rgba(0, 0, 0, 0.24)' : undefined,
-            }}
+      <svg
+        width="0"
+        height="0"
+        aria-hidden="true"
+        style={{ position: 'absolute', pointerEvents: 'none' }}
+      >
+        <defs>
+          <filter
+            id="vibrancy-safe-blur"
+            x="0%"
+            y="0%"
+            width="100%"
+            height="100%"
+            colorInterpolationFilters="sRGB"
           >
-            {(
-              [
-                { id: 'browse', label: 'Browse', icon: Compass },
-                { id: 'erome', label: 'Erome', icon: Images },
-                { id: 'bookmarks', label: 'Bookmarks', icon: Bookmark },
-                { id: 'history', label: 'History', icon: History },
-                { id: 'downloads', label: 'Downloads', icon: Download },
-                { id: 'settings', label: 'Settings', icon: Settings },
-              ] as const
-            ).map(({ id, label, icon: Icon }) => {
-              const active = tab === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  title={label}
-                  onClick={() => setTab(id)}
-                  className={`tab-switcher-item ${active ? 'tab-switcher-active' : 'tab-switcher-inactive'}`}
+            <feComponentTransfer>
+              <feFuncA type="linear" slope="100" intercept="0" />
+            </feComponentTransfer>
+            <feGaussianBlur stdDeviation="16" />
+            <feComponentTransfer>
+              <feFuncA type="linear" slope="100" intercept="0" />
+            </feComponentTransfer>
+          </filter>
+        </defs>
+      </svg>
+      <div style={{ width: 74, flexShrink: 0, height: '100%', position: 'relative', zIndex: 60 }}>
+        <aside
+          onMouseEnter={() => setSidebarHovered(true)}
+          onMouseLeave={() => setSidebarHovered(false)}
+          className={sidebarHovered ? 'sidebar-expanded' : 'sidebar-collapsed'}
+          style={{
+            position: 'fixed',
+            top: 0,
+            left: 0,
+            bottom: 0,
+            width: sidebarHovered ? 280 : 74,
+            borderRadius: 0,
+            display: 'flex',
+            flexDirection: 'column',
+            padding: '0 16px 16px',
+            gap: 6,
+            overflow: 'hidden',
+            transition:
+              'width 420ms cubic-bezier(0.22, 1, 0.36, 1), background-color 420ms cubic-bezier(0.22, 1, 0.36, 1), border-color 420ms cubic-bezier(0.22, 1, 0.36, 1)',
+          }}
+        >
+          <div
+            className="app-drag"
+            style={{
+              height: isMac ? 54 : 18,
+              flexShrink: 0,
+            }}
+          />
+
+          {(
+            [
+              { id: 'browse', label: 'Browse', icon: Compass },
+              { id: 'erome', label: 'Erome', icon: Images },
+              { id: 'bookmarks', label: 'Bookmarks', icon: Bookmark },
+              { id: 'history', label: 'History', icon: History },
+              { id: 'downloads', label: 'Downloads', icon: Download },
+              { id: 'settings', label: 'Settings', icon: Settings },
+            ] as const
+          ).map(({ id, label, icon: Icon }) => {
+            const active = tab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                title={label}
+                onClick={() => handleSidebarNav(id)}
+                className={`tab-switcher-item app-no-drag ${active ? 'tab-switcher-active' : 'tab-switcher-inactive'}`}
+                style={{
+                  justifyContent: 'flex-start',
+                  gap: 12,
+                  height: 42,
+                  padding: '0 12px',
+                  fontSize: 13.5,
+                  fontWeight: active ? 600 : 500,
+                  textAlign: 'left',
+                  flexShrink: 0,
+                  overflow: 'hidden',
+                }}
+              >
+                <Icon size={18} style={{ flexShrink: 0 }} />
+                <span
                   style={{
-                    justifyContent: sidebarHovered ? 'flex-start' : 'center',
-                    gap: 12,
-                    height: 42,
-                    padding: sidebarHovered ? '0 14px' : 0,
-                    fontSize: 13.5,
-                    fontWeight: active ? 600 : 500,
-                    textAlign: 'left',
-                    flexShrink: 0,
+                    opacity: sidebarHovered ? 1 : 0,
+                    transform: sidebarHovered ? 'translateX(0)' : 'translateX(-8px)',
+                    transition: sidebarHovered
+                      ? 'opacity 340ms cubic-bezier(0.22, 1, 0.36, 1) 60ms, transform 420ms cubic-bezier(0.22, 1, 0.36, 1)'
+                      : 'opacity 180ms ease, transform 260ms ease',
+                    pointerEvents: 'none',
                   }}
                 >
-                  <Icon size={18} style={{ flexShrink: 0 }} />
-                  {sidebarHovered && <span>{label}</span>}
-                </button>
-              );
-            })}
-          </aside>
-        </div>
+                  {label}
+                </span>
+              </button>
+            );
+          })}
+        </aside>
+      </div>
+
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0, isolation: 'isolate' }}>
+        <TitleBar
+          title={tabTitles[tab].title}
+          subtitle={tabTitles[tab].subtitle}
+          sidecar={sidecar}
+          theme={theme}
+          onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+          activeDownloadsCount={activeDownloadsCount}
+          onOpenDownloads={() => handleSidebarNav('downloads')}
+        />
 
         <main
           style={{
             flex: 1,
             display: 'flex',
             flexDirection: 'column',
-            padding: '14px 20px 16px 16px',
+            padding: '8px 20px 16px 16px',
             gap: 14,
             minWidth: 0,
             minHeight: 0,
           }}
         >
+          {previewVideo && (
+            <VideoPlayerPage
+              video={previewVideo}
+              bookmarked={bookmarkedUrls.has(previewVideo.url)}
+              onToggleBookmark={(item) => void handleToggleBookmark(item)}
+              onDownload={(item) => void handleDownloadVideo(item)}
+              onClose={() => setPreviewVideo(null)}
+            />
+          )}
+
           {tab === 'browse' && (
-            <>
+            <div
+              style={{
+                display: previewVideo ? 'none' : 'flex',
+                flex: 1,
+                flexDirection: 'column',
+                gap: 14,
+                minHeight: 0,
+              }}
+            >
               <div
-                className="card-theme smooth-corners"
                 style={{
                   display: 'flex',
                   alignItems: 'center',
                   gap: 10,
                   flexWrap: 'wrap',
-                  padding: '10px 12px',
-                  borderRadius: 20,
+                  flexShrink: 0,
                 }}
               >
                 <Select
@@ -699,10 +790,7 @@ export function App(): React.ReactElement {
                   options={[
                     {
                       value: 'all',
-                      label:
-                        availableSites.length < sites.length
-                          ? `All Platforms (${availableSites.length}/${sites.length})`
-                          : 'All Platforms',
+                      label: 'All Platforms',
                       disabled: availableSites.length === 0,
                     },
                     ...sites.map((s) => {
@@ -872,98 +960,106 @@ export function App(): React.ReactElement {
                     : 'Unknown error'}
                 </div>
               ) : (
-                <>
-                  <VideoGrid
-                    items={activeBrowseItems}
-                    bookmarkedUrls={bookmarkedUrls}
-                    showPlatform={site === 'all'}
-                    loading={isInitialLoading}
-                    downloadsByUrl={downloadsByUrl}
-                    onToggleBookmark={(item) => void handleToggleBookmark(item)}
-                    onOpen={(item) => void handleOpenVideo(item)}
-                    onDownload={(item) => void handleDownloadVideo(item)}
-                    onCancelDownload={(d) => void handleCancelDownload(d)}
-                    emptyMessage={
-                      isInitialLoading
-                        ? isSearching
-                          ? 'Searching…'
-                          : 'Loading videos…'
-                        : availableSites.length === 0
-                          ? 'No platforms are currently available. Click the check button to retry.'
-                          : isSearching
-                            ? 'No matching videos.'
-                            : 'No videos returned.'
-                    }
-                  />
-
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      gap: 10,
-                      paddingTop: 4,
-                      flexShrink: 0,
-                    }}
-                  >
-                    <button
-                      type="button"
-                      disabled={page <= 1}
-                      onClick={() => setPage((p) => Math.max(1, p - 1))}
-                      className="btn-base btn-outline"
-                      style={{ width: 34, height: 34, padding: 0, borderRadius: 9999 }}
-                    >
-                      <ChevronLeft size={15} />
-                    </button>
-                    <span
-                      className="font-metric"
-                      style={{
-                        fontSize: 13,
-                        fontWeight: 600,
-                        color: 'var(--text-secondary)',
-                        minWidth: 64,
-                        textAlign: 'center',
-                      }}
-                    >
-                      Page {page}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={!hasMore}
-                      onMouseEnter={prefetchNextPage}
-                      onFocus={prefetchNextPage}
-                      onClick={() => setPage((p) => p + 1)}
-                      className="btn-base btn-outline"
-                      style={{ width: 34, height: 34, padding: 0, borderRadius: 9999 }}
-                    >
-                      <ChevronRight size={15} />
-                    </button>
-                  </div>
-                </>
+                <VideoGrid
+                  items={activeBrowseItems}
+                  bookmarkedUrls={bookmarkedUrls}
+                  showPlatform={site === 'all'}
+                  loading={isInitialLoading}
+                  downloadsByUrl={downloadsByUrl}
+                  onToggleBookmark={(item) => void handleToggleBookmark(item)}
+                  onOpen={(item) => void handleOpenVideo(item)}
+                  onDownload={(item) => void handleDownloadVideo(item)}
+                  onCancelDownload={(d) => void handleCancelDownload(d)}
+                  scrollResetKey={`${site}|${effectiveCategoryUrl}|${debouncedSearch}|${page}|${browseResetNonce}`}
+                  emptyMessage={
+                    isInitialLoading
+                      ? isSearching
+                        ? 'Searching…'
+                        : 'Loading videos…'
+                      : availableSites.length === 0
+                        ? 'No platforms are currently available. Click the check button to retry.'
+                        : isSearching
+                          ? 'No matching videos.'
+                          : 'No videos returned.'
+                  }
+                  footer={
+                    (activeBrowseItems.length > 0 || page > 1) && (
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: 10,
+                          padding: '20px 0 18px',
+                        }}
+                      >
+                        <button
+                          type="button"
+                          disabled={page <= 1}
+                          onClick={() => setPage((p) => Math.max(1, p - 1))}
+                          className="btn-base btn-outline"
+                          style={{ width: 34, height: 34, padding: 0, borderRadius: 9999 }}
+                        >
+                          <ChevronLeft size={15} />
+                        </button>
+                        <span
+                          className="font-metric"
+                          style={{
+                            fontSize: 13,
+                            fontWeight: 600,
+                            color: 'var(--text-secondary)',
+                            minWidth: 64,
+                            textAlign: 'center',
+                          }}
+                        >
+                          Page {page}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={!hasMore}
+                          onMouseEnter={prefetchNextPage}
+                          onFocus={prefetchNextPage}
+                          onClick={() => setPage((p) => p + 1)}
+                          className="btn-base btn-outline"
+                          style={{ width: 34, height: 34, padding: 0, borderRadius: 9999 }}
+                        >
+                          <ChevronRight size={15} />
+                        </button>
+                      </div>
+                    )
+                  }
+                />
               )}
-            </>
+            </div>
           )}
 
-          <div style={{ display: tab === 'erome' ? 'flex' : 'none', flex: 1, minHeight: 0 }}>
+          <div style={{ display: tab === 'erome' && !previewVideo ? 'flex' : 'none', flex: 1, minHeight: 0 }}>
             <EromePage
-              isActive={tab === 'erome'}
+              isActive={tab === 'erome' && !previewVideo}
               sidecarReady={sidecar?.state === 'ready'}
               downloadsByUrl={downloadsByUrl}
               onEnqueueItems={handleEnqueueItems}
               onCancelDownload={handleCancelDownload}
+              homeResetNonce={eromeResetNonce}
             />
           </div>
 
           {tab === 'bookmarks' && (
-            <>
+            <div
+              style={{
+                display: previewVideo ? 'none' : 'flex',
+                flex: 1,
+                flexDirection: 'column',
+                gap: 14,
+                minHeight: 0,
+              }}
+            >
               <div
-                className="card-theme smooth-corners"
                 style={{
                   display: 'flex',
                   alignItems: 'center',
                   gap: 12,
-                  padding: '10px 14px',
-                  borderRadius: 20,
+                  flexShrink: 0,
                 }}
               >
                 <div style={{ position: 'relative', flex: 1, display: 'flex', alignItems: 'center' }}>
@@ -1008,24 +1104,31 @@ export function App(): React.ReactElement {
                 onOpen={(item) => void handleOpenVideo(item)}
                 onDownload={(item) => void handleDownloadVideo(item)}
                 onCancelDownload={(d) => void handleCancelDownload(d)}
+                scrollResetKey={bookmarksResetNonce}
                 emptyMessage="No bookmarks saved yet."
               />
-            </>
+            </div>
           )}
 
           {tab === 'history' && (
-            <>
+            <div
+              style={{
+                display: previewVideo ? 'none' : 'flex',
+                flex: 1,
+                flexDirection: 'column',
+                gap: 14,
+                minHeight: 0,
+              }}
+            >
               <div
-                className="card-theme smooth-corners"
                 style={{
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
-                  padding: '10px 16px',
-                  borderRadius: 20,
+                  flexShrink: 0,
                 }}
               >
-                <span style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-primary)' }}>
+                <span style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-primary)' }}>
                   Recent Watch History
                 </span>
                 <button
@@ -1058,12 +1161,13 @@ export function App(): React.ReactElement {
                 onOpen={(item) => void handleOpenVideo(item)}
                 onDownload={(item) => void handleDownloadVideo(item)}
                 onCancelDownload={(d) => void handleCancelDownload(d)}
+                scrollResetKey={historyResetNonce}
                 emptyMessage="No watch history yet."
               />
-            </>
+            </div>
           )}
 
-          {tab === 'downloads' && (
+          {tab === 'downloads' && !previewVideo && (
             <DownloadsPage
               downloads={downloads}
               onRefreshList={async () => {
@@ -1073,19 +1177,9 @@ export function App(): React.ReactElement {
             />
           )}
 
-          {tab === 'settings' && <SettingsPage />}
+          {tab === 'settings' && !previewVideo && <SettingsPage />}
         </main>
       </div>
-
-      {previewVideo && (
-        <PreviewModal
-          video={previewVideo}
-          bookmarked={bookmarkedUrls.has(previewVideo.url)}
-          onToggleBookmark={(item) => void handleToggleBookmark(item)}
-          onDownload={(item) => void handleDownloadVideo(item)}
-          onClose={() => setPreviewVideo(null)}
-        />
-      )}
 
       {showSplash && (
         <SplashScreen

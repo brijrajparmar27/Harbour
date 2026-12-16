@@ -15,6 +15,8 @@ interface VideoGridProps {
   onDownload?: (item: VideoCardData) => void;
   onCancelDownload?: (download: DownloadSummary) => void;
   emptyMessage?: string;
+  footer?: React.ReactNode;
+  scrollResetKey?: string | number;
 }
 
 const GAP = 16;
@@ -32,9 +34,18 @@ export function VideoGrid({
   onDownload,
   onCancelDownload,
   emptyMessage = 'No videos found.',
+  footer,
+  scrollResetKey,
 }: VideoGridProps): React.ReactElement {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState(960);
+
+  useEffect(() => {
+    if (scrollResetKey === undefined) return;
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = 0;
+    }
+  }, [scrollResetKey]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -87,13 +98,16 @@ export function VideoGrid({
         style={{
           flex: 1,
           display: 'flex',
+          flexDirection: 'column',
           alignItems: 'center',
           justifyContent: 'center',
+          gap: 16,
           color: 'var(--text-secondary)',
           fontSize: 14,
         }}
       >
-        {emptyMessage}
+        <span>{emptyMessage}</span>
+        {footer}
       </div>
     );
   }
@@ -152,6 +166,7 @@ export function VideoGrid({
           );
         })}
       </div>
+      {footer}
     </div>
   );
 }

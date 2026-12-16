@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
@@ -43,6 +44,7 @@ interface EromePageProps {
   downloadsByUrl: Map<string, DownloadSummary>;
   onEnqueueItems: (items: DownloadEnqueueItem[]) => Promise<void>;
   onCancelDownload: (download: DownloadSummary) => Promise<void>;
+  homeResetNonce?: number;
 }
 
 function parseAlbumUrlsInput(raw: string): { valid: string[]; invalid: string[] } {
@@ -155,7 +157,7 @@ const MediaDownloadButton = React.memo(function MediaDownloadButton({
           gap: 4,
           padding: '4px 9px',
           borderRadius: 999,
-          background: 'rgba(16, 185, 129, 0.2)',
+          background: 'rgba(11, 32, 25, 0.76)',
           border: '1px solid rgba(16, 185, 129, 0.5)',
           color: '#34d399',
           fontSize: 11,
@@ -184,7 +186,7 @@ const MediaDownloadButton = React.memo(function MediaDownloadButton({
           gap: 4,
           padding: '4px 9px',
           borderRadius: 999,
-          background: 'rgba(239, 68, 68, 0.22)',
+          background: 'rgba(36, 14, 18, 0.76)',
           border: '1px solid rgba(239, 68, 68, 0.5)',
           color: '#f87171',
           fontSize: 11,
@@ -480,20 +482,13 @@ const AlbumDownloadControl = React.memo(function AlbumDownloadControl({
         type="button"
         disabled={disabled}
         onClick={() => onDownloadAlbum(albumUrl)}
+        className="btn-base btn-primary"
         style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: 6,
-          height: 34,
-          padding: '0 14px',
-          borderRadius: 8,
-          border: 'none',
-          background: '#10b981',
-          color: '#052e16',
+          height: 36,
+          padding: '0 16px',
+          borderRadius: 9999,
           fontSize: 13,
-          fontWeight: 700,
-          cursor: disabled ? 'default' : 'pointer',
-          opacity: disabled ? 0.55 : 1,
+          fontWeight: 600,
           flexShrink: 0,
         }}
       >
@@ -512,17 +507,12 @@ const AlbumDownloadControl = React.memo(function AlbumDownloadControl({
         e.stopPropagation();
         onDownloadAlbum(albumUrl);
       }}
+      className="btn-base btn-outline"
       style={{
-        width: 26,
-        height: 26,
-        borderRadius: 6,
-        border: '1px solid #2a3142',
-        background: '#1b2232',
-        color: '#93c5fd',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        cursor: 'pointer',
+        width: 30,
+        height: 30,
+        padding: 0,
+        borderRadius: 9999,
         flexShrink: 0,
       }}
     >
@@ -679,8 +669,11 @@ export function EromePage({
   downloadsByUrl,
   onEnqueueItems,
   onCancelDownload,
+  homeResetNonce = 0,
 }: EromePageProps): React.ReactElement {
   const queryClient = useQueryClient();
+  const feedScrollRef = useRef<HTMLDivElement | null>(null);
+  const lastResetNonceRef = useRef(homeResetNonce);
 
   // Navigation & view state
   const [viewMode, setViewMode] = useState<EromeViewMode>('feed');
@@ -776,6 +769,30 @@ export function EromePage({
       void window.api.stopPreview(current.token);
     }
   }, []);
+
+  // Reset to Erome home feed when active sidebar item is clicked again
+  useEffect(() => {
+    if (homeResetNonce === lastResetNonceRef.current) return;
+    lastResetNonceRef.current = homeResetNonce;
+    setPlayingVideoItem(null);
+    setLightboxItemId(null);
+    setActiveAlbum(null);
+    setAlbumError(null);
+    setViewMode('feed');
+    setSearchInput('');
+    setDebouncedQuery('');
+    setFeedUrl(DEFAULT_TRENDING_URL);
+    setPage(1);
+    if (feedScrollRef.current) {
+      feedScrollRef.current.scrollTop = 0;
+    }
+  }, [homeResetNonce]);
+
+  useEffect(() => {
+    if (feedScrollRef.current) {
+      feedScrollRef.current.scrollTop = 0;
+    }
+  }, [page, feedUrl, debouncedQuery]);
 
   // Stop any playing video preview when switching away from Erome tab
   useEffect(() => {
@@ -1096,13 +1113,11 @@ export function EromePage({
         <>
           <form
             onSubmit={handleSearchSubmit}
-            className="card-theme smooth-corners"
             style={{
               display: 'flex',
               alignItems: 'center',
               gap: 10,
-              padding: '10px 12px',
-              borderRadius: 20,
+              flexShrink: 0,
             }}
           >
             <div style={{ position: 'relative', flex: 1, display: 'flex', alignItems: 'center' }}>
@@ -1131,20 +1146,20 @@ export function EromePage({
                   }}
                   style={{
                     position: 'absolute',
-                    right: 8,
-                    width: 20,
-                    height: 20,
-                    borderRadius: 4,
+                    right: 10,
+                    width: 24,
+                    height: 24,
+                    borderRadius: 9999,
                     border: 'none',
                     background: 'transparent',
-                    color: '#9ca3af',
+                    color: 'var(--text-secondary)',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
                     cursor: 'pointer',
                   }}
                 >
-                  <X size={13} />
+                  <X size={14} />
                 </button>
               )}
             </div>
@@ -1152,16 +1167,12 @@ export function EromePage({
             {inputIsUrl && (
               <button
                 type="submit"
+                className="btn-base btn-primary"
                 style={{
-                  height: 36,
-                  padding: '0 12px',
-                  borderRadius: 8,
-                  border: 'none',
-                  background: '#2563eb',
-                  color: '#fff',
-                  fontSize: 12.5,
-                  fontWeight: 600,
-                  cursor: 'pointer',
+                  height: 40,
+                  padding: '0 16px',
+                  borderRadius: 9999,
+                  fontSize: 13,
                   flexShrink: 0,
                 }}
               >
@@ -1176,19 +1187,12 @@ export function EromePage({
                 setBulkStep(1);
                 setViewMode('bulk');
               }}
+              className="btn-base btn-outline"
               style={{
-                height: 36,
-                padding: '0 12px',
-                borderRadius: 8,
-                border: '1px solid #2a3142',
-                background: '#1b2232',
-                color: '#93c5fd',
-                fontSize: 12.5,
-                fontWeight: 600,
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 6,
-                cursor: 'pointer',
+                height: 40,
+                padding: '0 14px',
+                borderRadius: 9999,
+                fontSize: 13,
                 flexShrink: 0,
               }}
             >
@@ -1200,9 +1204,10 @@ export function EromePage({
               type="button"
               title="Refresh"
               onClick={handleRefreshFeed}
-              style={{ ...pagerBtnStyle(false), width: 36, height: 36 }}
+              className="btn-base btn-outline"
+              style={{ width: 40, height: 40, padding: 0, borderRadius: 9999, flexShrink: 0 }}
             >
-              <RefreshCw size={14} />
+              <RefreshCw size={15} />
             </button>
           </form>
 
@@ -1212,18 +1217,7 @@ export function EromePage({
 
           {PROFILE_URL_RE.test(feedUrl) && !isSearching && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  padding: '4px 10px',
-                  borderRadius: 6,
-                  background: '#1f2637',
-                  color: '#93c5fd',
-                  fontSize: 12,
-                }}
-              >
+              <span className="pill-base pill-info" style={{ padding: '5px 12px', fontSize: 12 }}>
                 <span>Profile: {feedUrl.replace(/^https?:\/\/(?:www\.)?erome\.com\//i, '')}</span>
                 <button
                   type="button"
@@ -1231,7 +1225,7 @@ export function EromePage({
                     setFeedUrl(DEFAULT_TRENDING_URL);
                     setPage(1);
                   }}
-                  style={{ border: 'none', background: 'transparent', color: '#9ca3af', cursor: 'pointer', padding: 0 }}
+                  style={{ border: 'none', background: 'transparent', color: 'inherit', cursor: 'pointer', padding: 0, display: 'inline-flex' }}
                 >
                   <X size={12} />
                 </button>
@@ -1240,7 +1234,7 @@ export function EromePage({
           )}
 
           {activeFeedQuery.isError ? (
-            <div style={{ color: '#f87171', fontSize: 13 }}>
+            <div className="pill-base pill-error" style={{ alignSelf: 'flex-start', padding: '8px 14px', fontSize: 13 }}>
               {isSearching ? 'Search failed' : 'Failed to load trending albums'}:{' '}
               {activeFeedQuery.error instanceof Error ? activeFeedQuery.error.message : 'Unknown error'}
             </div>
@@ -1254,12 +1248,12 @@ export function EromePage({
               {isSearching ? 'No matching albums found.' : 'No albums returned.'}
             </div>
           ) : (
-            <div style={{ flex: 1, overflowY: 'auto', paddingRight: 4 }}>
+            <div ref={feedScrollRef} style={{ flex: 1, overflowY: 'auto', paddingRight: 4 }}>
               <div
                 style={{
                   display: 'grid',
                   gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))',
-                  gap: 14,
+                  gap: 16,
                 }}
               >
                 {feedItems.map((card) => (
@@ -1275,39 +1269,49 @@ export function EromePage({
                   />
                 ))}
               </div>
+
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 10,
+                  padding: '22px 0 18px',
+                }}
+              >
+                <button
+                  type="button"
+                  disabled={page <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="btn-base btn-outline"
+                  style={{ width: 34, height: 34, padding: 0, borderRadius: 9999 }}
+                >
+                  <ChevronLeft size={15} />
+                </button>
+                <span
+                  className="font-metric"
+                  style={{
+                    fontSize: 13,
+                    fontWeight: 600,
+                    color: 'var(--text-secondary)',
+                    minWidth: 64,
+                    textAlign: 'center',
+                  }}
+                >
+                  Page {page}
+                </span>
+                <button
+                  type="button"
+                  disabled={!hasMore}
+                  onClick={() => setPage((p) => p + 1)}
+                  className="btn-base btn-outline"
+                  style={{ width: 34, height: 34, padding: 0, borderRadius: 9999 }}
+                >
+                  <ChevronRight size={15} />
+                </button>
+              </div>
             </div>
           )}
-
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 8,
-              paddingTop: 4,
-              flexShrink: 0,
-            }}
-          >
-            <button
-              type="button"
-              disabled={page <= 1}
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
-              style={pagerBtnStyle(page <= 1)}
-            >
-              <ChevronLeft size={14} />
-            </button>
-            <span style={{ fontSize: 12.5, color: '#9ca3af', minWidth: 54, textAlign: 'center' }}>
-              Page {page}
-            </span>
-            <button
-              type="button"
-              disabled={!hasMore}
-              onClick={() => setPage((p) => p + 1)}
-              style={pagerBtnStyle(!hasMore)}
-            >
-              <ChevronRight size={14} />
-            </button>
-          </div>
         </>
       )}
 
@@ -1321,13 +1325,11 @@ export function EromePage({
               justifyContent: 'space-between',
               gap: 12,
               flexWrap: 'wrap',
-              padding: '10px 14px',
-              borderRadius: 10,
-              background: '#161922',
-              border: '1px solid #232836',
+              padding: '2px 0',
+              flexShrink: 0,
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
               <button
                 type="button"
                 onClick={() => {
@@ -1337,7 +1339,8 @@ export function EromePage({
                   setAlbumError(null);
                   setViewMode(returnViewOnBack);
                 }}
-                style={toolbarBtnStyle}
+                className="btn-base btn-outline"
+                style={{ height: 34, padding: '0 14px', fontSize: 12.5, borderRadius: 9999 }}
               >
                 <ArrowLeft size={14} />
                 <span>Back</span>
@@ -1345,10 +1348,10 @@ export function EromePage({
 
               {activeAlbum && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-                  <div style={{ fontSize: 15, fontWeight: 600, color: '#f3f4f6' }}>
+                  <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-primary)' }}>
                     {activeAlbum.title}
                   </div>
-                  <div style={{ fontSize: 12, color: '#9ca3af' }}>
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
                     {activeAlbum.author ? `${activeAlbum.author} · ` : ''}
                     {activeAlbum.video_count} video{activeAlbum.video_count === 1 ? '' : 's'} ·{' '}
                     {activeAlbum.image_count} image{activeAlbum.image_count === 1 ? '' : 's'}
@@ -1388,6 +1391,7 @@ export function EromePage({
                   justifyContent: 'space-between',
                   gap: 10,
                   flexWrap: 'wrap',
+                  flexShrink: 0,
                 }}
               >
                 <div style={{ display: 'flex', gap: 6 }}>
@@ -1397,25 +1401,24 @@ export function EromePage({
                       { id: 'video', label: `Videos (${activeAlbum.video_count})` },
                       { id: 'image', label: `Images (${activeAlbum.image_count})` },
                     ] as const
-                  ).map((f) => (
-                    <button
-                      key={f.id}
-                      type="button"
-                      onClick={() => setFilter(f.id)}
-                      style={{
-                        padding: '5px 10px',
-                        borderRadius: 6,
-                        border: 'none',
-                        background: filter === f.id ? '#2563eb' : '#1b202d',
-                        color: filter === f.id ? '#fff' : '#9ca3af',
-                        fontSize: 12,
-                        fontWeight: 500,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      {f.label}
-                    </button>
-                  ))}
+                  ).map((f) => {
+                    const active = filter === f.id;
+                    return (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setFilter(f.id)}
+                        className={`tab-switcher-item ${active ? 'tab-switcher-active' : 'tab-switcher-inactive'}`}
+                        style={{
+                          padding: '6px 14px',
+                          fontSize: 12.5,
+                          border: active ? 'none' : '1px solid var(--border-hairline)',
+                        }}
+                      >
+                        {f.label}
+                      </button>
+                    );
+                  })}
                 </div>
 
                 <button
@@ -1425,7 +1428,8 @@ export function EromePage({
                     setLightboxItemId(null);
                     setAlbumLayout((prev) => (prev === 'list' ? 'grid' : 'list'));
                   }}
-                  style={toolbarBtnStyle}
+                  className="btn-base btn-outline"
+                  style={{ height: 34, padding: '0 14px', fontSize: 12.5, borderRadius: 9999 }}
                 >
                   {albumLayout === 'list' ? <LayoutGrid size={14} /> : <List size={14} />}
                   <span>{albumLayout === 'list' ? 'Switch to Grid' : 'Switch to List'}</span>
@@ -1456,13 +1460,12 @@ export function EromePage({
                           onMouseLeave={() =>
                             setHoveredItemId((curr) => (curr === item.id ? null : curr))
                           }
+                          className="card-theme smooth-corners"
                           style={{
                             position: 'relative',
                             width: '100%',
-                            borderRadius: 10,
+                            borderRadius: 18,
                             overflow: 'hidden',
-                            background: '#0b0d12',
-                            border: '1px solid #202534',
                           }}
                         >
                           {renderHoverDownloadOverlay(item)}
@@ -1510,11 +1513,10 @@ export function EromePage({
                                     display: 'flex',
                                     alignItems: 'center',
                                     justifyContent: 'space-between',
-                                    padding: '6px 12px',
-                                    background: '#13161e',
-                                    borderTop: '1px solid #202534',
+                                    padding: '8px 14px',
+                                    background: 'rgba(15, 17, 25, 0.72)',
                                     fontSize: 12,
-                                    color: '#9ca3af',
+                                    color: '#cbd5e1',
                                   }}
                                 >
                                   <span>{item.filename}</span>
@@ -1525,7 +1527,8 @@ export function EromePage({
                                     <button
                                       type="button"
                                       onClick={() => void handleOpenExternal()}
-                                      style={toolbarBtnStyle}
+                                      className="btn-base btn-outline"
+                                      style={{ height: 30, padding: '0 10px', fontSize: 12, borderRadius: 9999 }}
                                     >
                                       <ExternalLink size={12} />
                                       <span>External</span>
@@ -1673,23 +1676,27 @@ export function EromePage({
           )}
 
           {/* Grid Lightbox / Video Modal */}
-          {lightboxItem && activeAlbum && (
-            <div
-              onClick={() => {
-                setLightboxItemId(null);
-                setPlayingVideoItem(null);
-              }}
-              style={{
-                position: 'fixed',
-                inset: 0,
-                zIndex: 80,
-                background: 'rgba(5, 7, 11, 0.88)',
-                display: 'flex',
-                flexDirection: 'column',
-                padding: 20,
-                gap: 12,
-              }}
-            >
+          {lightboxItem &&
+            activeAlbum &&
+            createPortal(
+              <div
+                onClick={() => {
+                  setLightboxItemId(null);
+                  setPlayingVideoItem(null);
+                }}
+                style={{
+                  position: 'fixed',
+                  inset: 0,
+                  zIndex: 80,
+                  background: 'rgba(8, 10, 18, 0.82)',
+                  backdropFilter: 'url(#vibrancy-safe-blur) saturate(130%)',
+                  WebkitBackdropFilter: 'url(#vibrancy-safe-blur) saturate(130%)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  padding: window.api.platform === 'darwin' ? '48px 20px 20px' : '20px',
+                  gap: 12,
+                }}
+              >
               <div
                 onClick={(e) => e.stopPropagation()}
                 style={{
@@ -1700,7 +1707,7 @@ export function EromePage({
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                  <span style={{ fontSize: 13, fontWeight: 600, color: '#f3f4f6' }}>
+                  <span style={{ fontSize: 13.5, fontWeight: 600, color: '#f3f4f6' }}>
                     {lightboxItem.filename}
                   </span>
                   <span style={{ fontSize: 12, color: '#9ca3af' }}>
@@ -1709,7 +1716,12 @@ export function EromePage({
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   {lightboxItem.kind === 'video' && previewSession && (
-                    <button type="button" onClick={() => void handleOpenExternal()} style={toolbarBtnStyle}>
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenExternal()}
+                      className="btn-base btn-outline"
+                      style={{ height: 32, padding: '0 12px', fontSize: 12, borderRadius: 9999 }}
+                    >
                       <ExternalLink size={13} />
                       <span>External</span>
                     </button>
@@ -1726,7 +1738,8 @@ export function EromePage({
                       setLightboxItemId(null);
                       setPlayingVideoItem(null);
                     }}
-                    style={toolbarBtnStyle}
+                    className="btn-base btn-outline"
+                    style={{ width: 32, height: 32, padding: 0, borderRadius: 9999 }}
                   >
                     <X size={14} />
                   </button>
@@ -1752,7 +1765,8 @@ export function EromePage({
                         filteredItems[(lightboxIndex - 1 + filteredItems.length) % filteredItems.length];
                       setLightboxItemId(prev.id);
                     }}
-                    style={{ ...pagerBtnStyle(false), position: 'absolute', left: 10, zIndex: 10, width: 36, height: 36 }}
+                    className="btn-base btn-outline"
+                    style={{ position: 'absolute', left: 10, zIndex: 10, width: 36, height: 36, padding: 0, borderRadius: 9999 }}
                   >
                     <ChevronLeft size={18} />
                   </button>
@@ -1793,13 +1807,15 @@ export function EromePage({
                       const next = filteredItems[(lightboxIndex + 1) % filteredItems.length];
                       setLightboxItemId(next.id);
                     }}
-                    style={{ ...pagerBtnStyle(false), position: 'absolute', right: 10, zIndex: 10, width: 36, height: 36 }}
+                    className="btn-base btn-outline"
+                    style={{ position: 'absolute', right: 10, zIndex: 10, width: 36, height: 36, padding: 0, borderRadius: 9999 }}
                   >
                     <ChevronRight size={18} />
                   </button>
                 )}
               </div>
-            </div>
+            </div>,
+            document.body
           )}
         </>
       )}
@@ -1814,13 +1830,11 @@ export function EromePage({
               justifyContent: 'space-between',
               gap: 10,
               flexWrap: 'wrap',
-              padding: '10px 14px',
-              borderRadius: 10,
-              background: '#161922',
-              border: '1px solid #232836',
+              padding: '2px 0',
+              flexShrink: 0,
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
               <button
                 type="button"
                 onClick={() => {
@@ -1830,16 +1844,17 @@ export function EromePage({
                     setViewMode('feed');
                   }
                 }}
-                style={toolbarBtnStyle}
+                className="btn-base btn-outline"
+                style={{ height: 34, padding: '0 14px', fontSize: 12.5, borderRadius: 9999 }}
               >
                 <ArrowLeft size={14} />
                 <span>{bulkStep === 2 ? 'Edit URLs' : 'Back to Feed'}</span>
               </button>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                <span style={{ fontSize: 14.5, fontWeight: 600, color: '#f3f4f6' }}>
+                <span style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-primary)' }}>
                   Bulk Album Download — Step {bulkStep} of 2
                 </span>
-                <span style={{ fontSize: 12, color: '#9ca3af' }}>
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
                   {bulkStep === 1
                     ? 'Paste multiple Erome album URLs (one per line), then proceed.'
                     : `${bulkAlbums.length} album${bulkAlbums.length === 1 ? '' : 's'} fetched · ${bulkAlbums.reduce((sum, a) => sum + a.items.length, 0)} total media files`}
@@ -1852,7 +1867,8 @@ export function EromePage({
                 <button
                   type="button"
                   onClick={() => setViewMode('feed')}
-                  style={toolbarBtnStyle}
+                  className="btn-base btn-outline"
+                  style={{ height: 34, padding: '0 14px', fontSize: 12.5, borderRadius: 9999 }}
                 >
                   Back to Feed
                 </button>
@@ -1860,19 +1876,13 @@ export function EromePage({
                   type="button"
                   disabled={bulkAlbums.length === 0}
                   onClick={() => void handleBulkDownloadAll()}
+                  className="btn-base btn-primary"
                   style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 6,
                     height: 34,
-                    padding: '0 14px',
-                    borderRadius: 8,
-                    border: 'none',
-                    background: '#10b981',
-                    color: '#052e16',
+                    padding: '0 16px',
+                    borderRadius: 9999,
                     fontSize: 13,
-                    fontWeight: 700,
-                    cursor: bulkAlbums.length === 0 ? 'default' : 'pointer',
+                    fontWeight: 600,
                   }}
                 >
                   <Download size={14} />
@@ -1890,28 +1900,25 @@ export function EromePage({
                 placeholder={
                   'Paste N Erome album URLs (one per line):\nhttps://www.erome.com/a/abc123\nhttps://www.erome.com/a/xyz789'
                 }
+                className="input-theme"
                 style={{
                   flex: 1,
                   minHeight: 220,
-                  padding: 14,
-                  borderRadius: 10,
-                  border: '1px solid #262c3d',
-                  background: '#161922',
-                  color: '#f3f4f6',
+                  padding: 16,
+                  borderRadius: 18,
                   fontSize: 13,
                   lineHeight: 1.55,
                   fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
                   resize: 'none',
-                  outline: 'none',
                 }}
               />
 
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-                <div style={{ fontSize: 12.5, color: '#9ca3af' }}>
-                  <span style={{ color: '#e5e7eb', fontWeight: 600 }}>{parsedBulk.valid.length}</span>{' '}
+                <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                  <span style={{ color: 'var(--text-primary)', fontWeight: 600 }}>{parsedBulk.valid.length}</span>{' '}
                   valid album URL{parsedBulk.valid.length === 1 ? '' : 's'} detected
                   {parsedBulk.invalid.length > 0 && (
-                    <span style={{ color: '#fbbf24', marginLeft: 10 }}>
+                    <span style={{ color: '#d97706', marginLeft: 10 }}>
                       ({parsedBulk.invalid.length} non-album line{parsedBulk.invalid.length === 1 ? '' : 's'} ignored)
                     </span>
                   )}
@@ -1921,23 +1928,16 @@ export function EromePage({
                   type="button"
                   disabled={bulkFetching || parsedBulk.valid.length === 0}
                   onClick={() => void handleBulkProceed()}
+                  className="btn-base btn-primary"
                   style={{
-                    height: 36,
-                    padding: '0 18px',
-                    borderRadius: 8,
-                    border: 'none',
-                    background: '#2563eb',
-                    color: '#fff',
+                    height: 38,
+                    padding: '0 20px',
+                    borderRadius: 9999,
                     fontSize: 13,
                     fontWeight: 600,
-                    cursor: bulkFetching || parsedBulk.valid.length === 0 ? 'default' : 'pointer',
-                    opacity: bulkFetching || parsedBulk.valid.length === 0 ? 0.55 : 1,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 8,
                   }}
                 >
-                  {bulkFetching && <WindowsBootSpinner size={15} dotSize={2.6} color="#ffffff" label="Fetching albums" />}
+                  {bulkFetching && <WindowsBootSpinner size={15} dotSize={2.6} color="currentColor" label="Fetching albums" />}
                   <span>
                     {bulkFetching
                       ? `Fetching ${bulkProgress.done} / ${bulkProgress.total}…`
@@ -1999,35 +1999,6 @@ export function EromePage({
   );
 }
 
-function pagerBtnStyle(disabled: boolean): React.CSSProperties {
-  return {
-    width: 28,
-    height: 28,
-    borderRadius: 6,
-    border: '1px solid #262c3d',
-    background: '#161922',
-    color: disabled ? '#4b5563' : '#e5e7eb',
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    cursor: disabled ? 'default' : 'pointer',
-  };
-}
-
-const toolbarBtnStyle: React.CSSProperties = {
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: 5,
-  height: 32,
-  padding: '0 10px',
-  borderRadius: 7,
-  border: '1px solid #262c3d',
-  background: '#161922',
-  color: '#cbd5e1',
-  fontSize: 12,
-  cursor: 'pointer',
-};
-
 const centeredStateStyle: React.CSSProperties = {
   flex: 1,
   display: 'flex',
@@ -2035,15 +2006,14 @@ const centeredStateStyle: React.CSSProperties = {
   alignItems: 'center',
   justifyContent: 'center',
   gap: 14,
-  color: '#9ca3af',
+  color: 'var(--text-secondary)',
   fontSize: 13.5,
 };
 
 const errorBannerStyle: React.CSSProperties = {
-  padding: '10px 12px',
-  borderRadius: 8,
-  background: 'rgba(239, 68, 68, 0.12)',
-  border: '1px solid rgba(239, 68, 68, 0.35)',
-  color: '#fca5a5',
+  padding: '10px 14px',
+  borderRadius: 12,
+  background: 'rgba(239, 68, 68, 0.14)',
+  color: '#e5484d',
   fontSize: 12.5,
 };

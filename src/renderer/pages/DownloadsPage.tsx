@@ -80,14 +80,13 @@ export function DownloadsPage({ downloads, onRefreshList }: DownloadsPageProps):
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 14, minHeight: 0 }}>
       <div
-        className="card-theme smooth-corners"
         style={{
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
           gap: 12,
-          padding: '10px 16px',
-          borderRadius: 20,
+          padding: '2px 2px',
+          flexShrink: 0,
         }}
       >
         <div className="font-metric" style={{ fontSize: 13.5, fontWeight: 500, color: 'var(--text-secondary)' }}>
@@ -129,7 +128,6 @@ export function DownloadsPage({ downloads, onRefreshList }: DownloadsPageProps):
       <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10, paddingRight: 4 }}>
         {entries.length === 0 ? (
           <div
-            className="card-theme smooth-corners"
             style={{
               flex: 1,
               display: 'flex',
@@ -137,7 +135,6 @@ export function DownloadsPage({ downloads, onRefreshList }: DownloadsPageProps):
               justifyContent: 'center',
               color: 'var(--text-secondary)',
               fontSize: 14,
-              borderRadius: 28,
             }}
           >
             No downloads yet. Click Download on any video or album card.
