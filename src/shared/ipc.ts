@@ -27,10 +27,19 @@ export interface VideoCard {
   tags?: string[];
 }
 
+export type SiteKind = 'video' | 'album';
+export type SiteCategory = 'jav' | 'hentai' | 'classic' | 'albums' | 'desi';
+
 export interface SiteInfo {
   key: string;
   name: string;
   defaultUrl: string;
+  kind?: SiteKind;
+  category?: SiteCategory;
+  mirrors?: string[];
+  hostPatterns?: string[];
+  supportsCf?: boolean;
+  maxConcurrentJobs?: number;
 }
 
 export type SiteHealthState =
@@ -164,6 +173,87 @@ export interface EromeAlbum {
   image_count: number;
 }
 
+export interface CoomerExternalLink {
+  url: string;
+  host: string;
+  label: string;
+}
+
+export interface CoomerCreator {
+  id: string;
+  name: string;
+  service: string;
+  indexed: number;
+  updated: number;
+  favorited: number;
+  avatar: string;
+  url: string;
+  post_count?: number;
+}
+
+export interface CoomerCreatorsResult {
+  query: string;
+  service: string;
+  sort: string;
+  page: number;
+  total: number;
+  items: CoomerCreator[];
+  has_more: boolean;
+}
+
+export interface CoomerPostSummary {
+  id: string;
+  user: string;
+  service: string;
+  creator_name: string;
+  title: string;
+  excerpt: string;
+  published: string;
+  thumbnail: string;
+  url: string;
+  image_count: number;
+  video_count: number;
+  attachment_count: number;
+  external_links: CoomerExternalLink[];
+}
+
+export interface CoomerPostsResult {
+  creator?: CoomerCreator;
+  page: number;
+  query: string;
+  items: CoomerPostSummary[];
+  has_more: boolean;
+}
+
+export interface CoomerAttachment {
+  id: string;
+  kind: 'video' | 'image';
+  url: string;
+  thumbnail: string;
+  media_src: string;
+  filename: string;
+  ext: string;
+  referer: string;
+}
+
+export interface CoomerPostDetail {
+  site_key: 'coomer';
+  site_name: 'Coomer';
+  id: string;
+  user: string;
+  service: string;
+  creator_name: string;
+  title: string;
+  body_text: string;
+  published: string;
+  url: string;
+  sub_dir: string;
+  items: CoomerAttachment[];
+  external_links: CoomerExternalLink[];
+  image_count: number;
+  video_count: number;
+}
+
 export type DownloadBucket = 'videos' | 'albums';
 
 export interface DownloadEnqueueItem {
@@ -199,6 +289,7 @@ export interface AppSettings {
   proxyUrl?: string;
   externalPlayer?: ExternalPlayerKind;
   externalPlayerPath?: string;
+  disabledSites?: string[];
 }
 
 export interface PreviewSessionInfo {

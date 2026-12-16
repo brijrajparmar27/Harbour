@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import { protocol } from 'electron';
 import type { ThumbBackend } from './thumb-protocol';
 
-export function buildMediaUrl(rawUrl: string, referer?: string): string {
+export function buildMediaUrl(rawUrl: string, referer?: string, site?: string): string {
   const trimmed = (rawUrl || '').trim();
   if (!trimmed) return '';
   if (trimmed.startsWith('media://')) return trimmed;
@@ -12,12 +12,15 @@ export function buildMediaUrl(rawUrl: string, referer?: string): string {
   const refParam = refTrimmed
     ? `&r=${Buffer.from(refTrimmed, 'utf8').toString('base64url')}`
     : '';
-  return `media://${hash}?u=${encodedUrl}${refParam}`;
+  const siteTrimmed = (site || '').trim().toLowerCase();
+  const siteParam = siteTrimmed ? `&s=${encodeURIComponent(siteTrimmed)}` : '';
+  return `media://${hash}?u=${encodedUrl}${refParam}${siteParam}`;
 }
 
 export function parseMediaUrl(requestUrl: string): {
   targetUrl: string;
   referer: string;
+  site: string;
 } | null {
   try {
     const parsed = new URL(requestUrl);
@@ -32,7 +35,8 @@ export function parseMediaUrl(requestUrl: string): {
     }
     const rParam = parsed.searchParams.get('r') || '';
     const referer = rParam ? Buffer.from(rParam, 'base64url').toString('utf8') : '';
-    return { targetUrl, referer };
+    const site = (parsed.searchParams.get('s') || '').trim().toLowerCase();
+    return { targetUrl, referer, site };
   } catch {
     return null;
   }
@@ -57,7 +61,8 @@ export async function handleMediaRequest(
   }
 
   const refQuery = parsed.referer ? `&referer=${encodeURIComponent(parsed.referer)}` : '';
-  const proxyUrl = `http://127.0.0.1:${port}/internal/media?url=${encodeURIComponent(parsed.targetUrl)}${refQuery}`;
+  const siteQuery = parsed.site ? `&site=${encodeURIComponent(parsed.site)}` : '';
+  const proxyUrl = `http://127.0.0.1:${port}/internal/media?url=${encodeURIComponent(parsed.targetUrl)}${refQuery}${siteQuery}`;
 
   try {
     const upstream = await fetch(proxyUrl, {

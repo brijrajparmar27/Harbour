@@ -327,10 +327,16 @@ export function getAppSettings(defaultDestDir: string): AppSettings {
     proxyUrl,
     externalPlayer: 'auto',
     externalPlayerPath: '',
+    disabledSites: [],
   };
   if (!row) return defaults;
   try {
     const parsed = JSON.parse(row.value) as Partial<AppSettings>;
+    const disabledSites = Array.isArray(parsed.disabledSites)
+      ? Array.from(
+          new Set(parsed.disabledSites.map((s) => String(s).trim().toLowerCase()).filter(Boolean))
+        )
+      : [];
     return {
       destDir: parsed.destDir || defaults.destDir,
       maxConcurrentDownloads: Math.max(1, Math.min(6, Number(parsed.maxConcurrentDownloads) || 3)),
@@ -342,6 +348,7 @@ export function getAppSettings(defaultDestDir: string): AppSettings {
       proxyUrl: parsed.proxyUrl ?? proxyUrl,
       externalPlayer: parsed.externalPlayer ?? 'auto',
       externalPlayerPath: parsed.externalPlayerPath ?? '',
+      disabledSites,
     };
   } catch {
     return defaults;
@@ -352,6 +359,11 @@ export function setAppSettings(settings: AppSettings): AppSettings {
   const db = getDatabase();
   const proxyMode = settings.proxyMode ?? 'none';
   const proxyUrl = (settings.proxyUrl ?? '').trim();
+  const disabledSites = Array.isArray(settings.disabledSites)
+    ? Array.from(
+        new Set(settings.disabledSites.map((s) => String(s).trim().toLowerCase()).filter(Boolean))
+      )
+    : [];
   const normalized: AppSettings = {
     ...settings,
     maxConcurrentDownloads: Math.max(1, Math.min(6, Number(settings.maxConcurrentDownloads) || 3)),
@@ -362,6 +374,7 @@ export function setAppSettings(settings: AppSettings): AppSettings {
     proxyUrl,
     externalPlayer: settings.externalPlayer ?? 'auto',
     externalPlayerPath: (settings.externalPlayerPath ?? '').trim(),
+    disabledSites,
   };
   db.prepare(
     `INSERT INTO settings (key, value) VALUES ('app_settings', ?)
@@ -581,6 +594,16 @@ export function listNextQueuedByLane(lane: 'video' | 'file', limit: number): Ful
        LIMIT ?`
     )
     .all(limit) as FullDownloadRow[];
+}
+
+export function listActiveDownloads(): FullDownloadRow[] {
+  const db = getDatabase();
+  return db
+    .prepare(
+      `SELECT * FROM downloads
+       WHERE state IN ('resolving', 'downloading', 'remuxing')`
+    )
+    .all() as FullDownloadRow[];
 }
 
 export function countActiveDownloads(): number {

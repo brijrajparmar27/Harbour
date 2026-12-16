@@ -1,21 +1,10 @@
 import { BrowserWindow, session } from 'electron';
 import { upsertSiteSession } from '../db/repositories';
+import { siteRegistry } from '../sites/site-registry';
 import type { SiteSession } from '../../shared/ipc';
 
 const CF_PARTITION = 'persist:cf';
 const pendingChallenges = new Map<string, Promise<void>>();
-
-function siteKeyFromHost(host: string): string {
-  const h = host.toLowerCase();
-  if (h.includes('jable') || h.includes('fs1.app')) return 'jable';
-  if (h.includes('missav')) return 'missav';
-  if (h.includes('supjav')) return 'supjav';
-  if (h.includes('hanime1')) return 'hanime1';
-  if (h.includes('hanime.tv')) return 'hanimetv';
-  if (h.includes('tnaflix')) return 'tnaflix';
-  if (h.includes('erome.com')) return 'erome';
-  return h;
-}
 
 /**
  * Deduplicated Cloudflare challenge solver using a single `persist:cf` BrowserWindow per host.
@@ -45,7 +34,7 @@ async function runChallengeWindow(
   onSessionUpdated: () => Promise<void>
 ): Promise<void> {
   const cfSession = session.fromPartition(CF_PARTITION);
-  const siteKey = siteKeyFromHost(host);
+  const siteKey = siteRegistry.siteKeyFromHost(host);
   const loadUrl = targetUrl.startsWith('http') ? targetUrl : `https://${host}/`;
 
   return new Promise<void>((resolve, reject) => {

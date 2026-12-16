@@ -1,0 +1,35 @@
+{
+  "vid": "MLzSE1mYmkS",
+  "duration": 770,
+  "available": true,
+  "code": 0,
+  "sources": {
+    "mp4": {
+      "1080p HD": {
+        "labelShort": "1080p",
+        "src": "https://vid-s3-c50-fr-cdn.eporner.com/v1/tok/18927046-1080p.mp4",
+        "type": "video/mp4",
+        "default": false
+      },
+      "720p HD": {
+        "labelShort": "720p",
+        "src": "https://vid-s23-n50-nl-cdn.eporner.com/v1/tok/18927046-720p.mp4",
+        "type": "video/mp4",
+        "default": true
+      },
+      "480p": {
+        "labelShort": "480p",
+        "src": "https://vid-s23-n50-nl-cdn.eporner.com/v1/tok/18927046-480p.mp4",
+        "type": "video/mp4",
+        "default": false
+      }
+    },
+    "hls": {
+      "auto": {
+        "src": "https://dash-s3-c50-fr-cdn.eporner.com/hls/v1/18927046-,480p,720p,1080p,.mp4.urlset/master.m3u8?hash=abc",
+        "type": "application/x-mpegURL",
+        "default": false
+      }
+    }
+  }
+}

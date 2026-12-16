@@ -11,10 +11,10 @@ import type { DownloadStartSpec, SidecarEvent } from '../../shared/ws-protocol';
 import { solveCloudflareChallenge } from '../cf/challenge-window';
 import {
   clearCompletedDownloads,
-  countActiveDownloadsByLane,
   getAppSettings,
   getDownloadById,
   insertDownloadJobsBatch,
+  listActiveDownloads,
   listDownloads,
   listNextQueuedByLane,
   recoverInterruptedDownloads,
@@ -27,6 +27,7 @@ import {
 } from '../db/repositories';
 import type { HanimeTvWorkerHost } from '../extractors/hanimetv-worker';
 import type { SidecarSupervisor } from '../sidecar/supervisor';
+import { siteRegistry } from '../sites/site-registry';
 
 const HANDSHAKE_KEY_STR = 'htv-insecure-handshake-v1';
 const HANDSHAKE_AAD_STR = 'htv-insecure-v1';
@@ -233,9 +234,11 @@ export class QueueManager {
       }
       seenInBatch.add(url);
 
-      const inferredSite = item.site_name || this.inferSiteName(url);
+      const inferredSite = item.site_name || siteRegistry.inferSiteName(url);
+      const siteKey =
+        siteRegistry.siteKeyFromName(inferredSite) || siteRegistry.siteKeyFromUrl(url);
       const bucket =
-        item.bucket ?? (inferredSite.toLowerCase() === 'erome' ? 'albums' : 'videos');
+        item.bucket ?? (siteRegistry.getKind(siteKey) === 'album' ? 'albums' : 'videos');
 
       let jobDestDir = path.resolve(settings.destDir, bucket);
       try {
@@ -361,15 +364,57 @@ export class QueueManager {
   tick(): void {
     if (!this.supervisor.getWsClient().isConnected()) return;
     const settings = this.getSettings();
-    const active = countActiveDownloadsByLane();
-    const videoSlots = Math.max(0, settings.maxConcurrentDownloads - active.video);
-    const fileSlots = Math.max(0, MAX_CONCURRENT_FILES - active.file);
+    const activeRows = listActiveDownloads();
 
-    const nextVideos = videoSlots > 0 ? listNextQueuedByLane('video', videoSlots) : [];
-    const nextFiles = fileSlots > 0 ? listNextQueuedByLane('file', fileSlots) : [];
+    let activeVideo = 0;
+    let activeFile = 0;
+    const activeVideoBySite = new Map<string, number>();
+    const activeFileBySite = new Map<string, number>();
+
+    for (const row of activeRows) {
+      const key =
+        siteRegistry.siteKeyFromName(row.site_name) ||
+        siteRegistry.siteKeyFromUrl(row.page_url) ||
+        'direct';
+      if (row.mode === 'direct_file') {
+        activeFile += 1;
+        activeFileBySite.set(key, (activeFileBySite.get(key) ?? 0) + 1);
+      } else {
+        activeVideo += 1;
+        activeVideoBySite.set(key, (activeVideoBySite.get(key) ?? 0) + 1);
+      }
+    }
+
+    const videoSlots = Math.max(0, settings.maxConcurrentDownloads - activeVideo);
+    const fileSlots = Math.max(0, MAX_CONCURRENT_FILES - activeFile);
+
+    const nextVideos = this.pickQueuedForLane('video', videoSlots, activeVideoBySite);
+    const nextFiles = this.pickQueuedForLane('file', fileSlots, activeFileBySite);
     for (const job of [...nextVideos, ...nextFiles]) {
       void this.dispatchJob(job, settings);
     }
+  }
+
+  private pickQueuedForLane(
+    lane: 'video' | 'file',
+    slots: number,
+    activeBySite: Map<string, number>
+  ): FullDownloadRow[] {
+    if (slots <= 0) return [];
+    const picked: FullDownloadRow[] = [];
+    for (const job of listNextQueuedByLane(lane, 200)) {
+      if (picked.length >= slots) break;
+      const key =
+        siteRegistry.siteKeyFromName(job.site_name) ||
+        siteRegistry.siteKeyFromUrl(job.page_url) ||
+        'direct';
+      const cap = siteRegistry.getMaxConcurrentJobs(key);
+      const current = activeBySite.get(key) ?? 0;
+      if (current >= cap) continue;
+      activeBySite.set(key, current + 1);
+      picked.push(job);
+    }
+    return picked;
   }
 
   private async dispatchJob(job: FullDownloadRow, settings: AppSettings): Promise<void> {
@@ -606,17 +651,5 @@ export class QueueManager {
     if (win && !win.isDestroyed()) {
       win.webContents.send('downloads:batchChanged', summaries);
     }
-  }
-
-  private inferSiteName(url: string): string {
-    const low = url.toLowerCase();
-    if (low.includes('jable.tv') || low.includes('fs1.app')) return 'JableTV';
-    if (low.includes('missav')) return 'MissAV';
-    if (low.includes('supjav')) return 'SupJav';
-    if (low.includes('hanime1')) return 'Hanime1';
-    if (low.includes('hanime.tv')) return 'HanimeTV';
-    if (low.includes('tnaflix')) return 'TnaFlix';
-    if (low.includes('erome.com')) return 'Erome';
-    return 'Video';
   }
 }

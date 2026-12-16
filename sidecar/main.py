@@ -16,10 +16,12 @@ from preview_proxy import preview_proxy
 from http_pools import (
     DEFAULT_USER_AGENT,
     bulk_pool,
+    host_limiter,
     interactive_pool,
     referer_for_site,
     runtime_config,
 )
+import coomer_service
 import erome_service
 from sites.crawler_utils import (
     CfChallengeRequiredError,
@@ -194,6 +196,8 @@ async def _handle_ws_command(ws: web.WebSocketResponse, payload: Dict[str, Any])
             await _send_ok(data)
         elif await erome_service.handle_ws_command(cmd, payload, _send_ok):
             pass
+        elif await coomer_service.handle_ws_command(cmd, payload, _send_ok):
+            pass
         elif cmd == "preview.stop":
             token = str(payload.get("token") or "")
             stopped = await preview_proxy.stop_session(token)
@@ -285,36 +289,41 @@ async def internal_thumb_handler(request: web.Request) -> web.StreamResponse:
 
     upstream = None
     try:
-        upstream = await interactive_pool.get(
-            target_url,
-            headers=headers,
-            cookies=cookies,
-            timeout=10.0,
-            stream=True,
-        )
-        status = getattr(upstream, "status_code", 502)
-        if status >= 400:
-            return web.Response(status=status, text=f"Upstream HTTP {status}")
+        async with host_limiter.acquire(target_url, site_key=site):
+            upstream = await interactive_pool.get(
+                target_url,
+                headers=headers,
+                cookies=cookies,
+                timeout=10.0,
+                stream=True,
+            )
+            status = getattr(upstream, "status_code", 502)
+            if status in (429, 503):
+                host_limiter.record_throttle(target_url, status, site_key=site)
+                return web.Response(status=status, text=f"Upstream HTTP {status}")
+            if status >= 400:
+                return web.Response(status=status, text=f"Upstream HTTP {status}")
 
-        content_type = upstream.headers.get("content-type", "image/jpeg")
-        resp = web.StreamResponse(
-            status=200,
-            headers={
-                "Content-Type": content_type,
-                "Cache-Control": "no-store",
-            },
-        )
-        cl = upstream.headers.get("content-length")
-        if cl and cl.isdigit():
-            resp.content_length = int(cl)
+            content_type = upstream.headers.get("content-type", "image/jpeg")
+            resp = web.StreamResponse(
+                status=200,
+                headers={
+                    "Content-Type": content_type,
+                    "Cache-Control": "no-store",
+                },
+            )
+            cl = upstream.headers.get("content-length")
+            if cl and cl.isdigit():
+                resp.content_length = int(cl)
 
-        await resp.prepare(request)
-        async for chunk in upstream.aiter_content(chunk_size=16384):
-            if not chunk:
-                continue
-            await resp.write(chunk)
-        await resp.write_eof()
-        return resp
+            await resp.prepare(request)
+            async for chunk in upstream.aiter_content(chunk_size=16384):
+                if not chunk:
+                    continue
+                await resp.write(chunk)
+            await resp.write_eof()
+            host_limiter.record_success(target_url, site_key=site)
+            return resp
     except (asyncio.CancelledError, ConnectionResetError):
         raise
     except Exception as exc:

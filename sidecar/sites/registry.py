@@ -2,41 +2,45 @@ import asyncio
 import time
 from typing import Any, Dict, List
 
-from sites import hanime1, hanimetv, jabletv, missav, supjav, tnaflix
+from sites import (
+    eporner,
+    hanime1,
+    hanimetv,
+    hentaimama,
+    jabletv,
+    javbangers,
+    missav,
+    pigav,
+    redtube,
+    spankbang,
+    supjav,
+    tnaflix,
+    youporn,
+)
 from sites.crawler_utils import CfChallengeRequiredError, MirrorsBlockedError
+from sites.manifest import canonical_site_key, list_site_info
 
 ADAPTERS: Dict[str, Any] = {
     "jable": jabletv,
     "missav": missav,
     "supjav": supjav,
+    "pigav": pigav,
+    "javbangers": javbangers,
     "hanime1": hanime1,
     "hanimetv": hanimetv,
+    "hentaimama": hentaimama,
     "tnaflix": tnaflix,
+    "redtube": redtube,
+    "youporn": youporn,
+    "eporner": eporner,
+    "spankbang": spankbang,
 }
 
-SITE_META: List[Dict[str, str]] = [
-    {"key": "jable", "name": "JableTV", "defaultUrl": jabletv.CATEGORIES[0]["url"]},
-    {"key": "missav", "name": "MissAV", "defaultUrl": missav.CATEGORIES[0]["url"]},
-    {"key": "supjav", "name": "SupJav", "defaultUrl": supjav.CATEGORIES[0]["url"]},
-    {"key": "hanime1", "name": "Hanime1", "defaultUrl": hanime1.CATEGORIES[0]["url"]},
-    {"key": "hanimetv", "name": "HanimeTV", "defaultUrl": hanimetv.CATEGORIES[0]["url"]},
-    {"key": "tnaflix", "name": "TnaFlix", "defaultUrl": tnaflix.CATEGORIES[0]["url"]},
-]
+SITE_META: List[Dict[str, Any]] = list_site_info()
 
 
 def get_adapter(site: str) -> Any:
-    key = (site or "").strip().lower()
-    aliases = {
-        "jabletv": "jable",
-        "jable": "jable",
-        "missav": "missav",
-        "supjav": "supjav",
-        "hanime1": "hanime1",
-        "hanimetv": "hanimetv",
-        "hanime.tv": "hanimetv",
-        "tnaflix": "tnaflix",
-    }
-    resolved = aliases.get(key, key)
+    resolved = canonical_site_key(site)
     adapter = ADAPTERS.get(resolved)
     if adapter is None:
         raise KeyError(f"Unsupported site: {site}")

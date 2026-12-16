@@ -89,7 +89,7 @@ class DirectFileDownloadJob:
 
         hdrs = {"User-Agent": DEFAULT_USER_AGENT, **self.headers}
         try:
-            async with host_limiter.limit(self.resolved_url, site_key=self.site_key):
+            async with host_limiter.acquire(self.resolved_url, site_key=self.site_key):
                 resp = await bulk_pool.head(self.resolved_url, headers=hdrs, timeout=15.0)
             status = getattr(resp, "status_code", 0)
             if 200 <= status < 300:
@@ -185,7 +185,7 @@ class DirectFileDownloadJob:
                 upstream = None
                 try:
                     downloaded = 0
-                    async with host_limiter.limit(self.resolved_url, site_key=self.site_key):
+                    async with host_limiter.acquire(self.resolved_url, site_key=self.site_key):
                         upstream = await bulk_pool.get(
                             self.resolved_url,
                             headers=hdrs,
@@ -194,9 +194,11 @@ class DirectFileDownloadJob:
                         )
                         status = getattr(upstream, "status_code", 0)
                         if status in (429, 503):
-                            host_limiter.record_throttle(self.resolved_url, status)
-                            await asyncio.sleep(0.5 * (attempt + 1))
-                            continue
+                            host_limiter.record_throttle(self.resolved_url, status, site_key=self.site_key)
+                            if attempt < 3:
+                                await asyncio.sleep(0.5 * (attempt + 1))
+                                continue
+                            raise RuntimeError(f"HTTP {status} for direct file")
                         if status in (403, 410):
                             refreshed = await self._try_refresh_from_album()
                             if refreshed and attempt < 3:
@@ -229,7 +231,7 @@ class DirectFileDownloadJob:
 
                         if self._is_interrupted():
                             break
-                        host_limiter.record_success(self.resolved_url)
+                        host_limiter.record_success(self.resolved_url, site_key=self.site_key)
                         break
                 except Exception:
                     if attempt == 3 or self._is_interrupted():

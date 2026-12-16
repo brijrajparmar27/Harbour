@@ -1,12 +1,16 @@
+import ast
 import html
+import json
 import re
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
+from curl_cffi import CurlHttpVersion
 
 from cpu_pool import run_cpu
-from http_pools import DEFAULT_USER_AGENT, interactive_pool
+from http_pools import DEFAULT_USER_AGENT, host_limiter, interactive_pool
+from sites.aylo_utils import resolve_aylo_media
 from sites.crawler_utils import (
     CfChallengeRequiredError,
     MirrorsBlockedError,
@@ -17,6 +21,7 @@ from sites.crawler_utils import (
     unpack_js_eval,
 )
 from sites.hanimetv import _load_catalog as load_hanimetv_catalog
+from sites.kvs_utils import extract_kt_player_flashvars, extract_kvs_sources
 
 HanimeTvRequester = Callable[[str], Awaitable[List[Dict[str, Any]]]]
 
@@ -506,6 +511,747 @@ async def _resolve_tnaflix(url: str, resolution_pref: str) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# 6b. PigAV (pigav.com PeerTube API)
+# ---------------------------------------------------------------------------
+
+_PIGAV_WATCH_RE = re.compile(
+    r"^https?://(?:www\.)?pigav\.com/(?:w|videos/watch|videos/embed)/([a-zA-Z0-9\-_]+)"
+)
+
+
+def parse_pigav_video_payload(
+    payload: Dict[str, Any],
+    base_url: str = "https://pigav.com",
+    resolution_pref: str = "best",
+) -> Tuple[str, str, Optional[str], Optional[str]]:
+    """Extract (title, thumbnail, m3u8_url, direct_url) from PigAV PeerTube video JSON."""
+    title = _clean_text(payload.get("name") or "PigAV Video")
+    raw_thumb = str(payload.get("thumbnailPath") or payload.get("previewPath") or "").strip()
+    thumb = urljoin(base_url, raw_thumb) if raw_thumb else ""
+
+    m3u8_url: Optional[str] = None
+    for pl in payload.get("streamingPlaylists") or []:
+        if isinstance(pl, dict):
+            pu = str(pl.get("playlistUrl") or "").strip()
+            if pu:
+                m3u8_url = urljoin(base_url, pu)
+                break
+
+    direct_url: Optional[str] = None
+    if not m3u8_url:
+        mp4_sources: List[Dict[str, Any]] = []
+        for f in payload.get("files") or []:
+            if not isinstance(f, dict):
+                continue
+            furl = str(f.get("fileUrl") or "").strip()
+            if not furl:
+                continue
+            res = f.get("resolution") if isinstance(f.get("resolution"), dict) else {}
+            height = int(res.get("id") or 0)
+            label = str(res.get("label") or (f"{height}p" if height else "")).strip()
+            mp4_sources.append({"url": urljoin(base_url, furl), "height": height, "label": label})
+        selected = select_mp4_source(mp4_sources, resolution_pref)
+        if selected:
+            direct_url = selected["url"]
+
+    return title, thumb, m3u8_url, direct_url
+
+
+async def _resolve_pigav(url: str, resolution_pref: str) -> Dict[str, Any]:
+    m = _PIGAV_WATCH_RE.match(url)
+    if not m:
+        raise ValueError(f"Invalid PigAV URL: {url}")
+    vid = m.group(1)
+    api_url = f"https://pigav.com/api/v1/videos/{vid}"
+
+    def _validate(resp: Any) -> bool:
+        if getattr(resp, "status_code", 0) != 200:
+            return False
+        try:
+            data = resp.json()
+            return isinstance(data, dict) and bool(data.get("uuid") or data.get("shortUUID") or data.get("name"))
+        except Exception:
+            return False
+
+    resp, host, reason = await fetch_with_mirrors(
+        api_url,
+        "pigav",
+        _validate,
+        timeout=15.0,
+        headers_factory=lambda h: {
+            "Referer": f"https://{h}/",
+            "Accept": "application/json, text/plain, */*",
+        },
+    )
+    if reason == "blocked":
+        raise MirrorsBlockedError(url)
+    if reason != "ok" or resp is None:
+        raise ValueError(f"Failed to load PigAV video metadata: {url}")
+
+    base = f"https://{host}" if host else "https://pigav.com"
+    payload = resp.json()
+    title, thumb, m3u8_url, direct_url = parse_pigav_video_payload(
+        payload, base_url=base, resolution_pref=resolution_pref
+    )
+    if not m3u8_url and not direct_url:
+        raise ValueError(f"No stream sources found on PigAV: {url}")
+
+    return {
+        "site_key": "pigav",
+        "site_name": "PigAV",
+        "title": title,
+        "thumbnail": thumb,
+        "m3u8_url": m3u8_url,
+        "direct_url": direct_url,
+        "headers": {"Referer": f"{base}/", "Origin": base},
+        "needs_fake_header_strip": False,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 6c. RedTube & YouPorn (Aylo mediaDefinition)
+# ---------------------------------------------------------------------------
+
+_REDTUBE_WATCH_RE = re.compile(r"^https?://(?:www\.)?redtube\.(?:com|net)/\d+(?:[/?#]|$)")
+_YOUPORN_WATCH_RE = re.compile(r"^https?://(?:www\.)?you-?porn\.com/(?:watch|embed)/\d+")
+
+
+def _extract_html_title_thumb(soup: BeautifulSoup, fallback_title: str) -> Tuple[str, str]:
+    og_title = soup.select_one('meta[property="og:title"][content]')
+    h1 = soup.select_one("h1")
+    title = _clean_text(
+        (og_title.get("content", "") if og_title else "")
+        or (h1.get_text(" ", strip=True) if h1 else "")
+        or (soup.title.get_text(" ", strip=True) if soup.title else fallback_title)
+    )
+    og_img = soup.select_one('meta[property="og:image"][content]')
+    thumb = str(og_img.get("content") or "").strip() if og_img else ""
+    return title or fallback_title, thumb
+
+
+async def _resolve_aylo_site(
+    url: str,
+    site_key: str,
+    site_name: str,
+    resolution_pref: str,
+) -> Dict[str, Any]:
+    def _validate(resp: Any) -> bool:
+        return getattr(resp, "status_code", 0) == 200 and "mediaDefinition" in getattr(resp, "text", "")
+
+    resp, host, reason = await fetch_with_mirrors(
+        url,
+        site_key,
+        _validate,
+        timeout=20.0,
+        headers_factory=lambda h: {
+            "Referer": f"https://{h}/",
+            "Accept-Language": "en-US,en;q=0.9",
+        },
+    )
+    if reason == "blocked":
+        raise MirrorsBlockedError(url)
+    if reason != "ok" or resp is None:
+        raise ValueError(f"Failed to load {site_name} watch page: {url}")
+
+    final_url = str(getattr(resp, "url", "") or url)
+    final_host = urlsplit(final_url).netloc or host or ""
+    soup = await run_cpu(BeautifulSoup, resp.content, "lxml")
+    title, thumb = _extract_html_title_thumb(soup, f"{site_name} Video")
+
+    media = await resolve_aylo_media(
+        resp.text,
+        final_url,
+        resolution_pref=resolution_pref,
+        headers={"Referer": final_url},
+    )
+    m3u8_url = media.get("m3u8_url")
+    direct_url = None if m3u8_url else media.get("direct_url")
+    if not m3u8_url and not direct_url:
+        raise ValueError(f"No playable HLS or MP4 source found on {site_name}: {url}")
+
+    referer = f"https://{final_host}/" if final_host else final_url
+    return {
+        "site_key": site_key,
+        "site_name": site_name,
+        "title": title,
+        "thumbnail": thumb,
+        "m3u8_url": m3u8_url,
+        "direct_url": direct_url,
+        "headers": {"Referer": referer},
+        "needs_fake_header_strip": False,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 6d. HentaiMama (hentaimama.io DooPlay AJAX + dt_embed JWPlayer)
+# ---------------------------------------------------------------------------
+
+_HENTAIMAMA_WATCH_RE = re.compile(
+    r"^https?://(?:www\.)?hentaimama\.io/(?:episodes|tvshows)/[a-zA-Z0-9\-_]+"
+)
+
+
+def extract_hentaimama_embed_sources(embed_html: str) -> Tuple[Optional[str], List[Dict[str, Any]]]:
+    """Extract (hls_url, mp4_sources) from a HentaiMama dt_embed JWPlayer page."""
+    if not embed_html:
+        return None, []
+    m_sources = re.search(r"sources\s*:\s*(\[.*?\])", embed_html, re.DOTALL)
+    mp4_sources: List[Dict[str, Any]] = []
+    hls_url: Optional[str] = None
+
+    if m_sources:
+        raw_arr = m_sources.group(1).replace("\\/", "/")
+        try:
+            items = json.loads(raw_arr)
+        except Exception:
+            items = []
+        if isinstance(items, list):
+            for entry in items:
+                if not isinstance(entry, dict):
+                    continue
+                src = str(entry.get("file") or entry.get("src") or "").strip()
+                if not src.startswith(("http://", "https://")):
+                    continue
+                etype = str(entry.get("type") or "").strip().lower()
+                label = str(entry.get("label") or "").strip()
+                if etype == "hls" or ".m3u8" in urlsplit(src).path.lower():
+                    if not hls_url:
+                        hls_url = src
+                else:
+                    m_h = re.search(r"(\d{3,4})", label or src)
+                    height = int(m_h.group(1)) if m_h else 0
+                    mp4_sources.append({"url": src, "height": height, "label": label})
+
+    if not hls_url and not mp4_sources:
+        m_m3u8 = re.search(r"https?:\\/\\/[^\"'\s]+\.m3u8[^\"'\s]*|https?://[^\"'\s]+\.m3u8[^\"'\s]*", embed_html)
+        if m_m3u8:
+            hls_url = m_m3u8.group(0).replace("\\/", "/")
+        else:
+            for m_mp4 in re.finditer(r"https?:\\/\\/[^\"'\s]+\.mp4[^\"'\s]*|https?://[^\"'\s]+\.mp4[^\"'\s]*", embed_html):
+                u = m_mp4.group(0).replace("\\/", "/")
+                m_h = re.search(r"(\d{3,4})p", u)
+                mp4_sources.append({"url": u, "height": int(m_h.group(1)) if m_h else 0, "label": ""})
+
+    return hls_url, mp4_sources
+
+
+def _extract_hentaimama_post_and_options(soup: BeautifulSoup, html_text: str) -> Tuple[str, List[str]]:
+    post_id = ""
+    dl_modal = soup.select_one("#dt-dl-modal[data-post], [data-post]")
+    if dl_modal:
+        post_id = str(dl_modal.get("data-post") or "").strip()
+    if not post_id:
+        m_pid = re.search(r'"postId"\s*:\s*(\d+)|postid-(\d+)|data-post=["\'](\d+)', html_text)
+        if m_pid:
+            post_id = next((g for g in m_pid.groups() if g), "")
+
+    opts: List[str] = []
+    for a in soup.select('a.options[href^="#option-"]'):
+        num = str(a.get("href") or "").replace("#option-", "").strip()
+        if num.isdigit() and num not in opts:
+            opts.append(num)
+    if not opts:
+        opts = ["5", "3", "1"]
+    return post_id, opts
+
+
+async def _resolve_hentaimama(url: str, resolution_pref: str) -> Dict[str, Any]:
+    def _validate(resp: Any) -> bool:
+        return getattr(resp, "status_code", 0) == 200 and not is_cf_interstitial(resp)
+
+    target_url = url
+    resp, host, reason = await fetch_with_mirrors(
+        target_url,
+        "hentaimama",
+        _validate,
+        timeout=20.0,
+        headers_factory=lambda h: {"Referer": f"https://{h}/"},
+    )
+    if reason == "blocked":
+        raise MirrorsBlockedError(url)
+    if reason != "ok" or resp is None:
+        raise ValueError(f"Failed to load HentaiMama page: {url}")
+
+    soup = await run_cpu(BeautifulSoup, resp.content, "lxml")
+
+    # Series pages (/tvshows/...) link to episode pages (/episodes/...)
+    if "/tvshows/" in urlsplit(str(getattr(resp, "url", "") or target_url)).path:
+        ep_link = soup.select_one('a[href*="/episodes/"]')
+        if not ep_link or not ep_link.get("href"):
+            raise ValueError(f"No episodes found on HentaiMama series page: {url}")
+        target_url = urljoin(f"https://{host or 'hentaimama.io'}/", ep_link["href"])
+        resp, host, reason = await fetch_with_mirrors(
+            target_url,
+            "hentaimama",
+            _validate,
+            timeout=20.0,
+            headers_factory=lambda h: {"Referer": f"https://{h}/"},
+        )
+        if reason != "ok" or resp is None:
+            raise ValueError(f"Failed to load HentaiMama episode page: {target_url}")
+        soup = await run_cpu(BeautifulSoup, resp.content, "lxml")
+
+    base = f"https://{host}" if host else "https://hentaimama.io"
+    title, thumb = _extract_html_title_thumb(soup, "HentaiMama Video")
+    post_id, option_nums = _extract_hentaimama_post_and_options(soup, resp.text)
+
+    embed_urls: List[str] = []
+    for ifr in soup.select(".playex iframe[src], .player_sist iframe[src]"):
+        src = html.unescape(str(ifr.get("src") or "").strip())
+        if src and src not in embed_urls:
+            embed_urls.append(urljoin(base, src))
+
+    if post_id:
+        session = interactive_pool.get_session()
+        ajax_url = f"{base}/wp-admin/admin-ajax.php"
+        for opt in option_nums:
+            try:
+                async with host_limiter.acquire(ajax_url, site_key="hentaimama"):
+                    ajax_resp = await session.post(
+                        ajax_url,
+                        data={"action": "get_player_contents", "a": post_id, "i": opt},
+                        headers={
+                            "Referer": target_url,
+                            "Origin": base,
+                            "User-Agent": DEFAULT_USER_AGENT,
+                            "X-Requested-With": "XMLHttpRequest",
+                        },
+                        timeout=15.0,
+                    )
+                if getattr(ajax_resp, "status_code", 0) != 200:
+                    continue
+                arr = ajax_resp.json()
+                if isinstance(arr, list):
+                    for snippet in arr:
+                        if not isinstance(snippet, str) or not snippet:
+                            continue
+                        m_src = re.search(r'src=["\']([^"\']+)["\']', snippet)
+                        if m_src:
+                            eu = urljoin(base, html.unescape(m_src.group(1)))
+                            if eu not in embed_urls:
+                                embed_urls.append(eu)
+            except Exception:
+                continue
+
+    for embed_url in embed_urls:
+        try:
+            async with host_limiter.acquire(embed_url, site_key="hentaimama"):
+                emb_resp = await interactive_pool.get(
+                    embed_url,
+                    headers={"Referer": target_url, "User-Agent": DEFAULT_USER_AGENT},
+                    timeout=15.0,
+                )
+            if getattr(emb_resp, "status_code", 0) != 200:
+                continue
+            hls_url, mp4_sources = extract_hentaimama_embed_sources(emb_resp.text)
+            selected_mp4 = select_mp4_source(mp4_sources, resolution_pref) if mp4_sources else None
+            if selected_mp4 or hls_url:
+                return {
+                    "site_key": "hentaimama",
+                    "site_name": "HentaiMama",
+                    "title": title,
+                    "thumbnail": thumb,
+                    "m3u8_url": hls_url if not selected_mp4 else None,
+                    "direct_url": selected_mp4["url"] if selected_mp4 else None,
+                    "headers": {"Referer": f"{base}/", "Origin": base},
+                    "needs_fake_header_strip": False,
+                }
+        except Exception:
+            continue
+
+    raise ValueError(f"No playable stream found across HentaiMama mirrors: {url}")
+
+
+# ---------------------------------------------------------------------------
+# 6e. JavBangers (javbangers.com KVS kt_player flashvars)
+# ---------------------------------------------------------------------------
+
+_JAVBANGERS_WATCH_RE = re.compile(
+    r"^https?://(?:www\.)?javbangers\.com/video/\d+(?:/[^/?#]*)?/?(?:[?#].*)?$"
+)
+
+
+async def _resolve_javbangers(url: str, resolution_pref: str) -> Dict[str, Any]:
+    def _validate(resp: Any) -> bool:
+        return getattr(resp, "status_code", 0) == 200 and not is_cf_interstitial(resp)
+
+    resp, host, reason = await fetch_with_mirrors(
+        url,
+        "javbangers",
+        _validate,
+        timeout=20.0,
+        headers_factory=lambda h: {"Referer": f"https://{h}/"},
+    )
+    if reason == "blocked":
+        raise MirrorsBlockedError(url)
+    if reason != "ok" or resp is None:
+        raise ValueError(f"Failed to load JavBangers watch page: {url}")
+
+    base = f"https://{host}" if host else "https://www.javbangers.com"
+    soup = await run_cpu(BeautifulSoup, resp.content, "lxml")
+    title, thumb = _extract_html_title_thumb(soup, "JavBangers Video")
+    fv = extract_kt_player_flashvars(resp.text)
+    if not title or title == "JavBangers Video":
+        title = _clean_text(fv.get("video_title") or "JavBangers Video")
+    if not thumb:
+        thumb = str(fv.get("preview_url") or "").strip()
+
+    hls_sources, mp4_sources = extract_kvs_sources(resp.text, base_url=base)
+    selected_mp4 = select_mp4_source(mp4_sources, resolution_pref) if mp4_sources else None
+    hls_url = hls_sources[0]["url"] if hls_sources else None
+    if not selected_mp4 and not hls_url:
+        raise ValueError(f"No playable stream found on JavBangers: {url}")
+
+    return {
+        "site_key": "javbangers",
+        "site_name": "JavBangers",
+        "title": title,
+        "thumbnail": thumb,
+        "m3u8_url": hls_url if not selected_mp4 else None,
+        "direct_url": selected_mp4["url"] if selected_mp4 else None,
+        "headers": {"Referer": f"{base}/"},
+        "needs_fake_header_strip": False,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 6f. Eporner (eporner.com base-36 chunk hash + /xhr/video/<id>)
+# ---------------------------------------------------------------------------
+
+_EPORNER_WATCH_RE = re.compile(
+    r"^https?://(?:www\.)?eporner\.com/(?:video-([A-Za-z0-9]+)|hd-porn/([A-Za-z0-9]+)|embed/([A-Za-z0-9]+))(?:/|$)"
+)
+
+
+def eporner_derive_hash(hex_hash: str) -> str:
+    """Convert Eporner's 32-char hex player hash into base-36 8-hex-char chunks."""
+    raw = str(hex_hash or "").strip().lower()
+    if len(raw) < 8 or len(raw) % 8 != 0 or not re.fullmatch(r"[0-9a-f]+", raw):
+        return ""
+    chars = "0123456789abcdefghijklmnopqrstuvwxyz"
+    out_parts: List[str] = []
+    for i in range(0, len(raw), 8):
+        val = int(raw[i : i + 8], 16)
+        if val == 0:
+            out_parts.append("0")
+            continue
+        digits: List[str] = []
+        while val:
+            digits.append(chars[val % 36])
+            val //= 36
+        out_parts.append("".join(reversed(digits)))
+    return "".join(out_parts)
+
+
+def extract_eporner_vid_and_hash(html_text: str, fallback_vid: str = "") -> Tuple[str, str]:
+    """Extract Eporner video ID and hex hash from watch-page HTML."""
+    vid = ""
+    hex_hash = ""
+    m_vid = re.search(r"EP\.video\.player\.vid\s*=\s*['\"]([^'\"]+)['\"]", html_text or "")
+    if m_vid:
+        vid = m_vid.group(1).strip()
+    if not vid:
+        m_vid2 = re.search(r"\bvid\s*[:=]\s*['\"]([A-Za-z0-9]+)['\"]", html_text or "")
+        if m_vid2:
+            vid = m_vid2.group(1).strip()
+    if not vid:
+        vid = fallback_vid.strip()
+
+    m_hash = re.search(r"EP\.video\.player\.hash\s*=\s*['\"]([0-9a-fA-F]+)['\"]", html_text or "")
+    if m_hash:
+        hex_hash = m_hash.group(1).strip()
+    if not hex_hash:
+        m_hash2 = re.search(r"\bhash\s*[:=]\s*['\"]([0-9a-fA-F]{32})['\"]", html_text or "")
+        if m_hash2:
+            hex_hash = m_hash2.group(1).strip()
+    return vid, hex_hash
+
+
+def parse_eporner_xhr_sources(payload: Any) -> Tuple[Optional[str], List[Dict[str, Any]]]:
+    """Parse Eporner `/xhr/video/<id>` JSON into (hls_url, mp4_sources)."""
+    if not isinstance(payload, dict):
+        return None, []
+    sources = payload.get("sources")
+    if not isinstance(sources, dict):
+        return None, []
+
+    mp4_sources: List[Dict[str, Any]] = []
+    seen_mp4 = set()
+    mp4_map = sources.get("mp4")
+    if isinstance(mp4_map, dict):
+        for key, entry in mp4_map.items():
+            if not isinstance(entry, dict):
+                continue
+            src = str(entry.get("src") or "").strip()
+            if not src.startswith(("http://", "https://")) or src in seen_mp4:
+                continue
+            seen_mp4.add(src)
+            label = str(entry.get("labelShort") or key or "").strip()
+            low = label.lower()
+            if "4k" in low:
+                height = 2160
+            elif "2k" in low:
+                height = 1440
+            else:
+                mh = re.search(r"(\d{3,4})", label or src)
+                height = int(mh.group(1)) if mh else 0
+            mp4_sources.append({"url": src, "height": height, "label": label})
+
+    hls_url: Optional[str] = None
+    hls_map = sources.get("hls")
+    if isinstance(hls_map, dict):
+        auto = hls_map.get("auto")
+        if isinstance(auto, dict) and auto.get("src"):
+            hls_url = str(auto["src"]).strip()
+        if not hls_url:
+            for entry in hls_map.values():
+                if isinstance(entry, dict) and entry.get("src"):
+                    hls_url = str(entry["src"]).strip()
+                    break
+
+    return hls_url, mp4_sources
+
+
+async def _resolve_eporner(url: str, resolution_pref: str) -> Dict[str, Any]:
+    m_url = _EPORNER_WATCH_RE.match(url)
+    fallback_vid = next((g for g in (m_url.groups() if m_url else ()) if g), "")
+
+    def _validate(resp: Any) -> bool:
+        return getattr(resp, "status_code", 0) == 200 and not is_cf_interstitial(resp)
+
+    resp, host, reason = await fetch_with_mirrors(
+        url,
+        "eporner",
+        _validate,
+        timeout=20.0,
+        headers_factory=lambda h: {"Referer": f"https://{h}/"},
+        http_version=CurlHttpVersion.V1_1,
+    )
+    if reason == "blocked":
+        raise MirrorsBlockedError(url)
+    if reason != "ok" or resp is None:
+        raise ValueError(f"Failed to load Eporner watch page: {url}")
+
+    final_host = urlsplit(str(getattr(resp, "url", "") or url)).netloc or host or "www.eporner.com"
+    base = f"https://{final_host}"
+    soup = await run_cpu(BeautifulSoup, resp.content, "lxml")
+    title, thumb = _extract_html_title_thumb(soup, "Eporner Video")
+
+    vid, hex_hash = extract_eporner_vid_and_hash(resp.text, fallback_vid=fallback_vid)
+    derived_hash = eporner_derive_hash(hex_hash)
+    if not vid or not derived_hash:
+        raise ValueError(f"Missing Eporner video id or player hash: {url}")
+
+    xhr_url = (
+        f"{base}/xhr/video/{vid}?hash={derived_hash}"
+        f"&domain={final_host}&fallback=false&embed=false&supportedFormats=hls,dash,mp4"
+    )
+    async with host_limiter.acquire(xhr_url, site_key="eporner"):
+        xhr_resp = await interactive_pool.get(
+            xhr_url,
+            headers={
+                "Referer": str(getattr(resp, "url", "") or url),
+                "Accept": "application/json, text/plain, */*",
+                "User-Agent": DEFAULT_USER_AGENT,
+            },
+            timeout=15.0,
+            http_version=CurlHttpVersion.V1_1,
+        )
+    if getattr(xhr_resp, "status_code", 0) >= 400:
+        raise ValueError(f"Eporner XHR returned HTTP {getattr(xhr_resp, 'status_code', 0)}")
+
+    hls_url, mp4_sources = parse_eporner_xhr_sources(xhr_resp.json())
+    selected_mp4 = select_mp4_source(mp4_sources, resolution_pref) if mp4_sources else None
+    if not selected_mp4 and not hls_url:
+        raise ValueError(f"No playable stream found on Eporner: {url}")
+
+    return {
+        "site_key": "eporner",
+        "site_name": "Eporner",
+        "title": title,
+        "thumbnail": thumb,
+        "m3u8_url": hls_url if not selected_mp4 else None,
+        "direct_url": selected_mp4["url"] if selected_mp4 else None,
+        "headers": {"Referer": f"{base}/"},
+        "needs_fake_header_strip": False,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 6g. SpankBang (spankbang.com stream_data JS/JSON + CF challenge)
+# ---------------------------------------------------------------------------
+
+_SPANKBANG_WATCH_RE = re.compile(
+    r"^https?://(?:[a-z0-9-]+\.)?spankbang\.(?:com|party)/"
+    r"(?:[a-zA-Z0-9]+/video(?:/[^?#]*)?|[a-zA-Z0-9-]+/playlist/[^?#]+|[a-zA-Z0-9]+/embed/?)"
+    r"(?:[?#].*)?$"
+)
+
+
+def _extract_balanced_brace_object(text: str, start_brace_idx: int) -> Optional[str]:
+    depth = 0
+    in_quote: Optional[str] = None
+    escaped = False
+    for idx in range(start_brace_idx, len(text)):
+        ch = text[idx]
+        if in_quote is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == in_quote:
+                in_quote = None
+            continue
+        if ch in ('"', "'"):
+            in_quote = ch
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start_brace_idx : idx + 1]
+    return None
+
+
+def extract_spankbang_stream_data(html_text: str) -> Dict[str, Any]:
+    """Extract `stream_data = { ... }` JS/JSON object from a SpankBang watch page."""
+    if not html_text:
+        return {}
+    m = re.search(r"stream_data\s*=\s*\{", html_text)
+    if m:
+        raw_obj = _extract_balanced_brace_object(html_text, m.end() - 1)
+        if raw_obj:
+            for candidate in (raw_obj, raw_obj.replace("\\/", "/")):
+                try:
+                    parsed = json.loads(candidate)
+                    if isinstance(parsed, dict):
+                        return parsed
+                except Exception:
+                    pass
+            py_like = re.sub(r"\btrue\b", "True", raw_obj)
+            py_like = re.sub(r"\bfalse\b", "False", py_like)
+            py_like = re.sub(r"\bnull\b", "None", py_like)
+            try:
+                parsed = ast.literal_eval(py_like)
+                if isinstance(parsed, dict):
+                    return parsed
+            except Exception:
+                pass
+
+    # Regex fallback for common keys
+    out: Dict[str, Any] = {}
+    for key in ("m3u8", "4k", "2160p", "1080p", "720p", "480p", "360p", "240p"):
+        km = re.search(rf"['\"]{re.escape(key)}['\"]\s*:\s*\[([^\]]+)\]", html_text)
+        if km:
+            urls = re.findall(r"['\"](https?://[^'\"]+)['\"]", km.group(1).replace("\\/", "/"))
+            if urls:
+                out[key] = urls
+    return out
+
+
+def parse_spankbang_stream_data(stream_data: Dict[str, Any]) -> Tuple[Optional[str], List[Dict[str, Any]]]:
+    """Normalize SpankBang `stream_data` into (hls_url, mp4_sources)."""
+    if not isinstance(stream_data, dict):
+        return None, []
+
+    def _first_url(val: Any) -> str:
+        if isinstance(val, list):
+            for item in val:
+                u = str(item or "").strip().replace("\\/", "/")
+                if u.startswith(("http://", "https://")):
+                    return u
+            return ""
+        u = str(val or "").strip().replace("\\/", "/")
+        return u if u.startswith(("http://", "https://")) else ""
+
+    hls_url: Optional[str] = None
+    raw_m3u8 = _first_url(stream_data.get("m3u8"))
+    if raw_m3u8:
+        hls_url = raw_m3u8
+
+    height_map = {
+        "4k": 2160,
+        "2160p": 2160,
+        "2k": 1440,
+        "1440p": 1440,
+        "1080p": 1080,
+        "720p": 720,
+        "480p": 480,
+        "360p": 360,
+        "240p": 240,
+    }
+    mp4_sources: List[Dict[str, Any]] = []
+    seen = set()
+    for key, val in stream_data.items():
+        k_low = str(key or "").strip().lower()
+        if k_low in ("m3u8", "cover_image", "thumbnail"):
+            continue
+        u = _first_url(val)
+        if not u or u in seen:
+            continue
+        if ".m3u8" in urlsplit(u).path.lower():
+            if not hls_url:
+                hls_url = u
+            continue
+        if k_low not in height_map and ".mp4" not in urlsplit(u).path.lower():
+            continue
+        seen.add(u)
+        height = height_map.get(k_low, 0)
+        if not height:
+            mh = re.search(r"(\d{3,4})", k_low)
+            height = int(mh.group(1)) if mh else 0
+        mp4_sources.append({"url": u, "height": height, "label": k_low})
+
+    return hls_url, mp4_sources
+
+
+async def _resolve_spankbang(url: str, resolution_pref: str) -> Dict[str, Any]:
+    def _validate(resp: Any) -> bool:
+        return getattr(resp, "status_code", 0) == 200 and not is_cf_interstitial(resp)
+
+    resp, host, reason = await fetch_with_mirrors(
+        url,
+        "spankbang",
+        _validate,
+        timeout=20.0,
+        headers_factory=lambda h: {
+            "Referer": f"https://{h}/",
+            "Accept-Language": "en-US,en;q=0.9",
+        },
+    )
+    if reason == "blocked":
+        raise MirrorsBlockedError(url)
+    if reason != "ok" or resp is None:
+        raise ValueError(f"Failed to load SpankBang watch page: {url}")
+
+    base = f"https://{host}" if host else "https://spankbang.com"
+    soup = await run_cpu(BeautifulSoup, resp.content, "lxml")
+    title, thumb = _extract_html_title_thumb(soup, "SpankBang Video")
+
+    stream_data = extract_spankbang_stream_data(resp.text)
+    if not thumb:
+        cover = str(stream_data.get("cover_image") or stream_data.get("thumbnail") or "").strip()
+        if cover.startswith(("http://", "https://")):
+            thumb = cover
+
+    hls_url, mp4_sources = parse_spankbang_stream_data(stream_data)
+    selected_mp4 = select_mp4_source(mp4_sources, resolution_pref) if mp4_sources else None
+    if not selected_mp4 and not hls_url:
+        raise ValueError(f"No stream_data sources found on SpankBang: {url}")
+
+    return {
+        "site_key": "spankbang",
+        "site_name": "SpankBang",
+        "title": title,
+        "thumbnail": thumb,
+        "m3u8_url": hls_url if not selected_mp4 else None,
+        "direct_url": selected_mp4["url"] if selected_mp4 else None,
+        "headers": {"Referer": f"{base}/"},
+        "needs_fake_header_strip": False,
+    }
+
+
+# ---------------------------------------------------------------------------
 # 7. Site91Porn / SiteCCCDNXYZ mirrors (7 hosts) & SiteJavDB mirrors (13 hosts)
 # ---------------------------------------------------------------------------
 
@@ -722,6 +1468,20 @@ def is_supported_url(url: str) -> bool:
         return True
     if re.match(r"^https?://(?:www\.)?tnaflix\.com/.+video\d+", u, re.I):
         return True
+    if _PIGAV_WATCH_RE.match(u):
+        return True
+    if _REDTUBE_WATCH_RE.match(u):
+        return True
+    if _YOUPORN_WATCH_RE.match(u):
+        return True
+    if _HENTAIMAMA_WATCH_RE.match(u):
+        return True
+    if _JAVBANGERS_WATCH_RE.match(u):
+        return True
+    if _EPORNER_WATCH_RE.match(u):
+        return True
+    if _SPANKBANG_WATCH_RE.match(u):
+        return True
     for _, pat in _CCCDN_PATTERNS + _JAVDB_MIRROR_PATTERNS:
         if re.match(pat, u):
             return True
@@ -759,6 +1519,20 @@ async def resolve_stream(
         return await _resolve_hanimetv(u, resolution_pref, hanimetv_requester)
     if re.match(r"^https?://(?:www\.)?tnaflix\.com/.+video\d+", u, re.I):
         return await _resolve_tnaflix(u, resolution_pref)
+    if _PIGAV_WATCH_RE.match(u):
+        return await _resolve_pigav(u, resolution_pref)
+    if _REDTUBE_WATCH_RE.match(u):
+        return await _resolve_aylo_site(u, "redtube", "RedTube", resolution_pref)
+    if _YOUPORN_WATCH_RE.match(u):
+        return await _resolve_aylo_site(u, "youporn", "YouPorn", resolution_pref)
+    if _HENTAIMAMA_WATCH_RE.match(u):
+        return await _resolve_hentaimama(u, resolution_pref)
+    if _JAVBANGERS_WATCH_RE.match(u):
+        return await _resolve_javbangers(u, resolution_pref)
+    if _EPORNER_WATCH_RE.match(u):
+        return await _resolve_eporner(u, resolution_pref)
+    if _SPANKBANG_WATCH_RE.match(u):
+        return await _resolve_spankbang(u, resolution_pref)
 
     for site_name, pat in _CCCDN_PATTERNS:
         if re.match(pat, u):

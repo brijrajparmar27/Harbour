@@ -1,11 +1,12 @@
 import React, { useCallback, useMemo } from 'react';
 import { Pause, Play, Trash2 } from 'lucide-react';
-import type { DownloadSummary } from '../../shared/ipc';
+import type { DownloadSummary, SiteInfo } from '../../shared/ipc';
 import { AlbumDownloadRow } from '../components/AlbumDownloadRow';
 import { DownloadRow } from '../components/DownloadRow';
 
 interface DownloadsPageProps {
   downloads: DownloadSummary[];
+  sites?: SiteInfo[];
   onRefreshList: () => Promise<void>;
 }
 
@@ -13,16 +14,22 @@ type DownloadDisplayEntry =
   | { kind: 'single'; key: string; job: DownloadSummary }
   | { kind: 'album'; key: string; albumTitle: string; destDir: string; jobs: DownloadSummary[] };
 
-function extractEromeAlbumFolder(destDir: string): string | null {
+const FALLBACK_ALBUM_SITE_TOKENS = ['erome', 'coomer'];
+
+function extractAlbumFolder(destDir: string): string | null {
   const match = (destDir || '').match(/[/\\]albums[/\\]([^/\\]+)$/);
   return match ? match[1] : null;
 }
 
-function buildDisplayEntries(downloads: DownloadSummary[]): DownloadDisplayEntry[] {
+function buildDisplayEntries(
+  downloads: DownloadSummary[],
+  albumSiteTokens: Set<string>
+): DownloadDisplayEntry[] {
   const albumGroups = new Map<string, { albumTitle: string; destDir: string; jobs: DownloadSummary[] }>();
   for (const job of downloads) {
-    if (job.site_name.toLowerCase() !== 'erome') continue;
-    const folder = extractEromeAlbumFolder(job.dest_dir);
+    const siteToken = (job.site_name || '').trim().toLowerCase();
+    if (!albumSiteTokens.has(siteToken)) continue;
+    const folder = extractAlbumFolder(job.dest_dir);
     if (!folder) continue;
     let grp = albumGroups.get(job.dest_dir);
     if (!grp) {
@@ -36,7 +43,8 @@ function buildDisplayEntries(downloads: DownloadSummary[]): DownloadDisplayEntry
   const entries: DownloadDisplayEntry[] = [];
 
   for (const job of downloads) {
-    if (job.site_name.toLowerCase() === 'erome') {
+    const siteToken = (job.site_name || '').trim().toLowerCase();
+    if (albumSiteTokens.has(siteToken)) {
       const grp = albumGroups.get(job.dest_dir);
       if (grp && grp.jobs.length > 1) {
         if (!emittedAlbumKeys.has(job.dest_dir)) {
@@ -58,7 +66,20 @@ function buildDisplayEntries(downloads: DownloadSummary[]): DownloadDisplayEntry
   return entries;
 }
 
-export function DownloadsPage({ downloads, onRefreshList }: DownloadsPageProps): React.ReactElement {
+export function DownloadsPage({ downloads, sites, onRefreshList }: DownloadsPageProps): React.ReactElement {
+  const albumSiteTokens = useMemo(() => {
+    const tokens = new Set<string>();
+    const albumSites = (sites ?? []).filter((s) => s.kind === 'album');
+    if (albumSites.length === 0) {
+      for (const t of FALLBACK_ALBUM_SITE_TOKENS) tokens.add(t);
+    } else {
+      for (const s of albumSites) {
+        tokens.add(s.key.toLowerCase());
+        tokens.add(s.name.toLowerCase());
+      }
+    }
+    return tokens;
+  }, [sites]);
   const handlePause = useCallback((jobId: string) => {
     void window.api.pauseDownload(jobId);
   }, []);
@@ -75,7 +96,7 @@ export function DownloadsPage({ downloads, onRefreshList }: DownloadsPageProps):
     void window.api.openDownloadFolder(outputPath);
   }, []);
 
-  const entries = useMemo(() => buildDisplayEntries(downloads), [downloads]);
+  const entries = useMemo(() => buildDisplayEntries(downloads, albumSiteTokens), [downloads, albumSiteTokens]);
 
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 14, minHeight: 0 }}>

@@ -75,6 +75,17 @@ export type SidecarCommand =
   | { id: string; cmd: 'erome.album'; url: string }
   | { id: string; cmd: 'erome.browse'; url: string; page: number }
   | { id: string; cmd: 'erome.search'; query: string; page: number }
+  | {
+      id: string;
+      cmd: 'coomer.creators';
+      query?: string;
+      service?: string;
+      sort?: string;
+      page?: number;
+      limit?: number;
+    }
+  | { id: string; cmd: 'coomer.posts'; service?: string; user?: string; query?: string; page?: number }
+  | { id: string; cmd: 'coomer.post'; service: string; user: string; post_id: string }
   | { id: string; cmd: 'preview.start'; page_url: string; resolution_pref: string; prefetch_count?: number; direct_url?: string; referer?: string }
   | { id: string; cmd: 'preview.stop'; token: string }
   | { id: string; cmd: 'preview.qos'; token: string; paused?: boolean }

@@ -266,11 +266,11 @@ class HlsDownloadJob:
 
             upstream = None
             try:
-                async with host_limiter.limit(seg.url, site_key=self.site_key):
+                async with host_limiter.acquire(seg.url, site_key=self.site_key):
                     upstream = await bulk_pool.get(seg.url, headers=hdrs, timeout=20.0, stream=True)
                     status = getattr(upstream, "status_code", 0)
                     if status in (429, 503):
-                        host_limiter.record_throttle(seg.url, status)
+                        host_limiter.record_throttle(seg.url, status, site_key=self.site_key)
                         await asyncio.sleep(0.5 * (attempt + 1))
                         continue
                     if status in (403, 410):
@@ -292,7 +292,7 @@ class HlsDownloadJob:
                             self._telemetry.bytes_downloaded += len(chunk)
                             self._telemetry.speed.add_bytes(len(chunk))
 
-                    host_limiter.record_success(seg.url)
+                    host_limiter.record_success(seg.url, site_key=self.site_key)
                     raw = b"".join(chunks)
                     break
             except (JobPausedError, JobCancelledError, asyncio.CancelledError):

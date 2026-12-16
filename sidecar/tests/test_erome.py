@@ -9,8 +9,7 @@ from aiohttp import web
 import pytest
 
 SIDECAR_DIR = Path(__file__).resolve().parents[1]
-REPO_ROOT = SIDECAR_DIR.parents[1]
-ERO_FIXTURE = REPO_ROOT / "Ero" / "tests" / "fixtures" / "album.html"
+ERO_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "erome_album.html"
 
 if str(SIDECAR_DIR) not in sys.path:
     sys.path.insert(0, str(SIDECAR_DIR))

@@ -134,12 +134,14 @@ class Mp4DownloadJob:
     async def _probe_range_support(self) -> Tuple[bool, int]:
         hdrs = {"User-Agent": DEFAULT_USER_AGENT, **self.headers}
         try:
-            resp = await bulk_pool.head(self.resolved_url, headers=hdrs, timeout=15.0)
+            async with host_limiter.acquire(self.resolved_url, site_key=self.site_key):
+                resp = await bulk_pool.head(self.resolved_url, headers=hdrs, timeout=15.0)
             status = getattr(resp, "status_code", 0)
             if status in (403, 410):
                 await self._refresh_url(force=True)
                 hdrs = {"User-Agent": DEFAULT_USER_AGENT, **self.headers}
-                resp = await bulk_pool.head(self.resolved_url, headers=hdrs, timeout=15.0)
+                async with host_limiter.acquire(self.resolved_url, site_key=self.site_key):
+                    resp = await bulk_pool.head(self.resolved_url, headers=hdrs, timeout=15.0)
                 status = getattr(resp, "status_code", 0)
             if 200 <= status < 300:
                 ar = str(resp.headers.get("accept-ranges", "")).lower()
@@ -154,7 +156,8 @@ class Mp4DownloadJob:
         upstream = None
         try:
             probe_hdrs = {**hdrs, "Range": "bytes=0-0"}
-            upstream = await bulk_pool.get(self.resolved_url, headers=probe_hdrs, timeout=15.0, stream=True)
+            async with host_limiter.acquire(self.resolved_url, site_key=self.site_key):
+                upstream = await bulk_pool.get(self.resolved_url, headers=probe_hdrs, timeout=15.0, stream=True)
             status = getattr(upstream, "status_code", 0)
             if status == 206:
                 cr = str(upstream.headers.get("content-range", ""))
@@ -286,7 +289,10 @@ class Mp4DownloadJob:
                     for attempt in range(5):
                         if self._is_interrupted():
                             break
-                        if int(time.time() * 1000) - self.resolved_at > _URL_MAX_AGE_MS:
+                        if (
+                            self.site_key not in ("erome", "coomer")
+                            and int(time.time() * 1000) - self.resolved_at > _URL_MAX_AGE_MS
+                        ):
                             await self._refresh_url(force=True)
 
                         buf.clear()
@@ -297,13 +303,15 @@ class Mp4DownloadJob:
                         }
                         upstream = None
                         try:
-                            async with host_limiter.limit(self.resolved_url, site_key=self.site_key):
+                            async with host_limiter.acquire(self.resolved_url, site_key=self.site_key):
                                 upstream = await bulk_pool.get(
                                     self.resolved_url, headers=hdrs, timeout=20.0, stream=True
                                 )
                                 status = getattr(upstream, "status_code", 0)
                                 if status in (429, 503):
-                                    host_limiter.record_throttle(self.resolved_url, status)
+                                    host_limiter.record_throttle(
+                                        self.resolved_url, status, site_key=self.site_key
+                                    )
                                     await asyncio.sleep(0.5 * (attempt + 1))
                                     continue
                                 if status in (403, 410):
@@ -332,7 +340,7 @@ class Mp4DownloadJob:
                                     raise RuntimeError(
                                         f"Short range read for chunk {idx}: {len(buf)} != {expected_len}"
                                     )
-                                host_limiter.record_success(self.resolved_url)
+                                host_limiter.record_success(self.resolved_url, site_key=self.site_key)
                                 break
                         except Exception:
                             if attempt == 4:
@@ -421,30 +429,57 @@ class Mp4DownloadJob:
             "resolved_at": self.resolved_at,
         })
 
-        hdrs = {"User-Agent": DEFAULT_USER_AGENT, **self.headers}
-        upstream = None
-        try:
-            async with host_limiter.limit(self.resolved_url, site_key=self.site_key):
-                upstream = await bulk_pool.get(self.resolved_url, headers=hdrs, timeout=30.0, stream=True)
-                status = getattr(upstream, "status_code", 0)
-                if status >= 400:
-                    raise RuntimeError(f"HTTP {status} for direct MP4 stream")
-                with open(self.part_path, "wb") as fh:
-                    async for piece in upstream.aiter_content(chunk_size=32768):
-                        if self._is_interrupted():
-                            break
-                        if not piece:
+        for attempt in range(4):
+            if self._is_interrupted():
+                break
+            if (
+                self.site_key not in ("erome", "coomer")
+                and int(time.time() * 1000) - self.resolved_at > _URL_MAX_AGE_MS
+            ):
+                await self._refresh_url(force=True)
+
+            hdrs = {"User-Agent": DEFAULT_USER_AGENT, **self.headers}
+            upstream = None
+            try:
+                async with host_limiter.acquire(self.resolved_url, site_key=self.site_key):
+                    upstream = await bulk_pool.get(self.resolved_url, headers=hdrs, timeout=30.0, stream=True)
+                    status = getattr(upstream, "status_code", 0)
+                    if status in (429, 503):
+                        host_limiter.record_throttle(self.resolved_url, status, site_key=self.site_key)
+                        await asyncio.sleep(0.5 * (attempt + 1))
+                        continue
+                    if status in (403, 410):
+                        if attempt < 3:
+                            await self._refresh_url(force=True)
                             continue
-                        fh.write(piece)
-                        self._telemetry.bytes_downloaded += len(piece)
-                        self._telemetry.speed.add_bytes(len(piece))
-                        await bulk_qos.pace_sequential_bytes(len(piece))
-        finally:
-            if upstream is not None:
-                try:
-                    await upstream.aclose()
-                except Exception:
-                    pass
+                        raise RuntimeError(f"HTTP {status} for direct MP4 stream")
+                    if status >= 400:
+                        raise RuntimeError(f"HTTP {status} for direct MP4 stream")
+
+                    self._telemetry.bytes_downloaded = 0
+                    with open(self.part_path, "wb") as fh:
+                        async for piece in upstream.aiter_content(chunk_size=32768):
+                            if self._is_interrupted():
+                                break
+                            if not piece:
+                                continue
+                            fh.write(piece)
+                            self._telemetry.bytes_downloaded += len(piece)
+                            self._telemetry.speed.add_bytes(len(piece))
+                            await bulk_qos.pace_sequential_bytes(len(piece))
+                    if not self._is_interrupted():
+                        host_limiter.record_success(self.resolved_url, site_key=self.site_key)
+                    break
+            except Exception:
+                if attempt == 3 or self._is_interrupted():
+                    raise
+                await asyncio.sleep(min(4.0, 0.4 * (2 ** attempt)))
+            finally:
+                if upstream is not None:
+                    try:
+                        await upstream.aclose()
+                    except Exception:
+                        pass
 
         if self._cancelled:
             if self._delete_part_on_cancel and os.path.exists(self.part_path):

@@ -1,35 +1,33 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Activity,
-  Bookmark,
-  ChevronLeft,
-  ChevronRight,
   Compass,
   Download,
-  History,
+  Film,
+  Home,
   Images,
-  RefreshCw,
-  Search,
   Settings,
-  Trash2,
-  X,
+  Sparkles,
+  Tv,
 } from 'lucide-react';
 import type {
-  BrowseResult,
   DownloadEnqueueItem,
   DownloadSummary,
-  SearchResult,
   SidecarStatus,
-  SiteInfo,
   SiteProbeResult,
   VideoCard,
 } from '../shared/ipc';
 import type { HarbourApi } from '../preload/index';
+import {
+  CategoryBrowseView,
+  createDefaultCategoryTabState,
+  type CategoryTabState,
+  type VideoCategoryTab,
+} from './components/CategoryBrowseView';
+import { HomeView } from './components/HomeView';
 import { SplashScreen } from './components/SplashScreen';
-import { VideoGrid } from './components/VideoGrid';
-import { Select } from './components/ui/Select';
 import { TitleBar } from './components/ui/TitleBar';
+import { CoomerPage } from './pages/CoomerPage';
 import { DownloadsPage } from './pages/DownloadsPage';
 import { EromePage } from './pages/EromePage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -42,20 +40,15 @@ declare global {
   }
 }
 
-type NavTab = 'browse' | 'erome' | 'bookmarks' | 'history' | 'downloads' | 'settings';
-
-function interleaveLists<T>(lists: T[][]): T[] {
-  const result: T[] = [];
-  const maxLen = lists.reduce((max, list) => Math.max(max, list.length), 0);
-  for (let i = 0; i < maxLen; i += 1) {
-    for (const list of lists) {
-      if (i < list.length) {
-        result.push(list[i]);
-      }
-    }
-  }
-  return result;
-}
+type NavTab =
+  | 'home'
+  | 'jav'
+  | 'hentai'
+  | 'albums'
+  | 'desi'
+  | 'classic'
+  | 'downloads'
+  | 'settings';
 
 function mergeDownloads(
   prev: DownloadSummary[],
@@ -99,9 +92,15 @@ function mergeDownloads(
   return [...prepended, ...updatedExisting];
 }
 
+const VIDEO_CATEGORY_LABELS: Record<VideoCategoryTab, string> = {
+  jav: 'Jav',
+  hentai: 'Hentai',
+  classic: 'Classic',
+};
+
 export function App(): React.ReactElement {
   const queryClient = useQueryClient();
-  const [tab, setTab] = useState<NavTab>('browse');
+  const [tab, setTab] = useState<NavTab>('jav');
   const [sidebarHovered, setSidebarHovered] = useState(false);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     const saved =
@@ -122,20 +121,18 @@ export function App(): React.ReactElement {
     localStorage.setItem('harbour-theme', theme);
   }, [theme]);
 
-  const [site, setSite] = useState('all');
-  const [categoryUrl, setCategoryUrl] = useState('');
-  const [page, setPage] = useState(1);
+  const [tabStates, setTabStates] = useState<Record<VideoCategoryTab, CategoryTabState>>({
+    jav: createDefaultCategoryTabState(),
+    hentai: createDefaultCategoryTabState(),
+    classic: createDefaultCategoryTabState(),
+  });
+  const [albumSite, setAlbumSite] = useState<'erome' | 'coomer'>('erome');
 
-  const [searchInput, setSearchInput] = useState('');
-  const [debouncedSearch, setDebouncedSearch] = useState('');
-
-  const [bookmarkQuery, setBookmarkQuery] = useState('');
   const [downloads, setDownloads] = useState<DownloadSummary[]>([]);
   const [previewVideo, setPreviewVideo] = useState<VideoCard | null>(null);
-  const [browseResetNonce, setBrowseResetNonce] = useState(0);
   const [eromeResetNonce, setEromeResetNonce] = useState(0);
-  const [bookmarksResetNonce, setBookmarksResetNonce] = useState(0);
-  const [historyResetNonce, setHistoryResetNonce] = useState(0);
+  const [coomerResetNonce, setCoomerResetNonce] = useState(0);
+  const [homeResetNonce, setHomeResetNonce] = useState(0);
 
   const [showSplash, setShowSplash] = useState(true);
   const [probeResults, setProbeResults] = useState<Record<string, SiteProbeResult>>({});
@@ -170,37 +167,58 @@ export function App(): React.ReactElement {
     };
   }, []);
 
-  useEffect(() => {
-    const trimmed = searchInput.trim();
-    if (!trimmed) {
-      setDebouncedSearch('');
-      setPage(1);
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      setDebouncedSearch(trimmed);
-      setPage(1);
-    }, 350);
-    return () => window.clearTimeout(timer);
-  }, [searchInput]);
-
   const sitesQuery = useQuery({
     queryKey: ['sites'],
     queryFn: () => window.api.listSites(),
   });
 
-  const sites = sitesQuery.data ?? [];
-  const isSearching = debouncedSearch.length > 0;
+  const settingsQuery = useQuery({
+    queryKey: ['settings'],
+    queryFn: () => window.api.getSettings(),
+  });
+
   const sidecarReady = sidecar?.state === 'ready';
+
+  useEffect(() => {
+    if (sidecarReady) {
+      void queryClient.invalidateQueries({ queryKey: ['sites'] });
+    }
+  }, [sidecarReady, queryClient]);
+
+  const allSites = sitesQuery.data ?? [];
+  const disabledSitesSet = useMemo(
+    () => new Set((settingsQuery.data?.disabledSites ?? []).map((s) => s.toLowerCase())),
+    [settingsQuery.data?.disabledSites]
+  );
+
+  const enabledVideoSites = useMemo(
+    () =>
+      allSites.filter(
+        (s) => (s.kind ?? 'video') === 'video' && !disabledSitesSet.has(s.key.toLowerCase())
+      ),
+    [allSites, disabledSitesSet]
+  );
+
+  const enabledAlbumSites = useMemo(
+    () =>
+      allSites.filter(
+        (s) => (s.kind ?? 'video') === 'album' && !disabledSitesSet.has(s.key.toLowerCase())
+      ),
+    [allSites, disabledSitesSet]
+  );
 
   // Run parallel platform availability probes as soon as the sidecar is ready.
   useEffect(() => {
-    if (!sidecarReady || sites.length === 0) return;
+    if (!sidecarReady) return;
+    if (enabledVideoSites.length === 0) {
+      setProbingSites(false);
+      return;
+    }
     let cancelled = false;
     setProbingSites(true);
     setProbeResults((prev) => {
       const next: Record<string, SiteProbeResult> = {};
-      for (const s of sites) {
+      for (const s of enabledVideoSites) {
         next[s.key] = {
           site: s.key,
           name: s.name,
@@ -212,7 +230,7 @@ export function App(): React.ReactElement {
     });
 
     void Promise.allSettled(
-      sites.map(async (s) => {
+      enabledVideoSites.map(async (s) => {
         const res = await window.api.probeSite(s.key);
         if (cancelled) return;
         setProbeResults((prev) => ({ ...prev, [s.key]: res }));
@@ -229,20 +247,22 @@ export function App(): React.ReactElement {
     return () => {
       cancelled = true;
     };
-  }, [sidecarReady, sites, probeRunId, queryClient]);
+  }, [sidecarReady, enabledVideoSites, probeRunId, queryClient]);
 
   // Auto-dismiss splash shortly after all platform checks finish.
   useEffect(() => {
-    if (!showSplash || !sidecarReady || probingSites || verifyingSite || sites.length === 0) {
+    if (!showSplash || !sidecarReady || probingSites || verifyingSite) {
       return;
     }
     if (lastAutoDismissRunRef.current === probeRunId) {
       return;
     }
-    const allChecked = sites.every((s) => {
-      const r = probeResults[s.key];
-      return r && r.status !== 'checking';
-    });
+    const allChecked =
+      enabledVideoSites.length === 0 ||
+      enabledVideoSites.every((s) => {
+        const r = probeResults[s.key];
+        return r && r.status !== 'checking';
+      });
     if (!allChecked) return;
 
     const timer = window.setTimeout(() => {
@@ -250,27 +270,18 @@ export function App(): React.ReactElement {
       setShowSplash(false);
     }, 550);
     return () => window.clearTimeout(timer);
-  }, [showSplash, sidecarReady, probingSites, verifyingSite, sites, probeResults, probeRunId]);
+  }, [showSplash, sidecarReady, probingSites, verifyingSite, enabledVideoSites, probeResults, probeRunId]);
 
-  const availableSites = useMemo(
-    () =>
-      sites.filter((s) => {
-        const probe = probeResults[s.key];
-        return !probe || probe.status === 'checking' || probe.available;
-      }),
-    [sites, probeResults]
-  );
-
-  // If the currently selected single platform turns out unavailable, switch back to 'all'.
+  // Keep active album switcher valid if the selected album site is disabled in Settings.
   useEffect(() => {
-    if (site === 'all') return;
-    const probe = probeResults[site];
-    if (probe && probe.status !== 'checking' && !probe.available) {
-      setSite('all');
-      setCategoryUrl('');
-      setPage(1);
+    if (enabledAlbumSites.length === 0) return;
+    if (!enabledAlbumSites.some((s) => s.key === albumSite)) {
+      const firstKey = enabledAlbumSites[0].key;
+      if (firstKey === 'erome' || firstKey === 'coomer') {
+        setAlbumSite(firstKey);
+      }
     }
-  }, [site, probeResults]);
+  }, [albumSite, enabledAlbumSites]);
 
   const handleVerifyCfSite = useCallback(
     async (siteKey: string) => {
@@ -291,102 +302,9 @@ export function App(): React.ReactElement {
     [queryClient]
   );
 
-  const categoriesQuery = useQuery({
-    queryKey: ['categories', site],
-    queryFn: () => window.api.getCategories(site),
-    enabled: sidecarReady && site !== 'all',
-  });
-
-  const browseTargetSites = useMemo(() => {
-    if (tab !== 'browse' || isSearching) return [];
-    if (site === 'all') return availableSites.map((s) => s.key);
-    return [site];
-  }, [tab, isSearching, site, availableSites]);
-
-  const effectiveCategoryUrl = site === 'all' ? '' : categoryUrl;
-
-  // Stale-while-revalidate: hydrate React Query cache from SQLite before/alongside network fetch.
-  useEffect(() => {
-    if (tab !== 'browse' || isSearching || browseTargetSites.length === 0) return;
-    let cancelled = false;
-    for (const siteKey of browseTargetSites) {
-      const qKey = ['browse', siteKey, effectiveCategoryUrl, page] as const;
-      if (queryClient.getQueryData(qKey)) continue;
-      void window.api
-        .getCachedBrowse({ site: siteKey, url: effectiveCategoryUrl, page })
-        .then((cached) => {
-          if (cancelled || !cached) return;
-          if (!queryClient.getQueryData(qKey)) {
-            queryClient.setQueryData(qKey, cached, {
-              updatedAt: cached.isStale ? 0 : Date.now(),
-            });
-          }
-        });
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [tab, isSearching, browseTargetSites, effectiveCategoryUrl, page, queryClient]);
-
-  const browseQueries = useQueries({
-    queries: browseTargetSites.map((siteKey) => ({
-      queryKey: ['browse', siteKey, effectiveCategoryUrl, page] as const,
-      queryFn: async (): Promise<BrowseResult> => {
-        if (!sidecarReady) {
-          const cached = await window.api.getCachedBrowse({
-            site: siteKey,
-            url: effectiveCategoryUrl,
-            page,
-          });
-          if (cached) return cached;
-          throw new Error('Engine is still starting');
-        }
-        return window.api.fetchBrowse({
-          site: siteKey,
-          url: effectiveCategoryUrl,
-          page,
-        });
-      },
-      enabled:
-        tab === 'browse' &&
-        !isSearching &&
-        !showSplash &&
-        (sidecarReady || Boolean(siteKey)),
-    })),
-  });
-
-  const searchTargetSites = useMemo(() => {
-    if (tab !== 'browse' || !isSearching) return [];
-    if (site === 'all') return availableSites.map((s) => s.key);
-    return [site];
-  }, [tab, isSearching, site, availableSites]);
-
-  const searchQueries = useQueries({
-    queries: searchTargetSites.map((siteKey) => ({
-      queryKey: ['search', siteKey, debouncedSearch, page] as const,
-      queryFn: (): Promise<SearchResult> =>
-        window.api.searchVideos({ site: siteKey, query: debouncedSearch, page }),
-      enabled: tab === 'browse' && isSearching && !showSplash && sidecarReady,
-    })),
-  });
-
-  const bookmarksQuery = useQuery({
-    queryKey: ['bookmarks', bookmarkQuery],
-    queryFn: () =>
-      bookmarkQuery.trim()
-        ? window.api.searchBookmarks({ query: bookmarkQuery.trim(), limit: 300 })
-        : window.api.listBookmarks({ limit: 500 }),
-  });
-
   const bookmarkedUrlsQuery = useQuery({
     queryKey: ['bookmarked-urls'],
     queryFn: () => window.api.listBookmarkedUrls(),
-  });
-
-  const historyQuery = useQuery({
-    queryKey: ['history'],
-    queryFn: () => window.api.listHistory({ limit: 200 }),
-    enabled: tab === 'history',
   });
 
   const bookmarkedUrls = useMemo(
@@ -405,35 +323,41 @@ export function App(): React.ReactElement {
     return map;
   }, [downloads]);
 
-  const handleToggleBookmark = async (item: VideoCard) => {
-    await window.api.toggleBookmark({
-      url: item.url,
-      site_name: item.site_name,
-      code: item.code,
-      title: item.title,
-      thumbnail: item.thumbnail,
-      duration: item.duration,
-      tags: item.tags,
-    });
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ['bookmarks'] }),
-      queryClient.invalidateQueries({ queryKey: ['bookmarked-urls'] }),
-    ]);
-  };
+  const handleToggleBookmark = useCallback(
+    async (item: VideoCard) => {
+      await window.api.toggleBookmark({
+        url: item.url,
+        site_name: item.site_name,
+        code: item.code,
+        title: item.title,
+        thumbnail: item.thumbnail,
+        duration: item.duration,
+        tags: item.tags,
+      });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['bookmarks'] }),
+        queryClient.invalidateQueries({ queryKey: ['bookmarked-urls'] }),
+      ]);
+    },
+    [queryClient]
+  );
 
-  const handleOpenVideo = async (item: VideoCard) => {
-    setPreviewVideo(item);
-    await window.api.recordHistory({
-      url: item.url,
-      site_name: item.site_name,
-      title: item.title,
-      thumbnail: item.thumbnail,
-      duration: item.duration,
-    });
-    void queryClient.invalidateQueries({ queryKey: ['history'] });
-  };
+  const handleOpenVideo = useCallback(
+    async (item: VideoCard) => {
+      setPreviewVideo(item);
+      await window.api.recordHistory({
+        url: item.url,
+        site_name: item.site_name,
+        title: item.title,
+        thumbnail: item.thumbnail,
+        duration: item.duration,
+      });
+      void queryClient.invalidateQueries({ queryKey: ['history'] });
+    },
+    [queryClient]
+  );
 
-  const handleDownloadVideo = async (item: VideoCard) => {
+  const handleDownloadVideo = useCallback(async (item: VideoCard) => {
     const now = Date.now();
     const optimistic: DownloadSummary = {
       id: `optimistic:${item.url}`,
@@ -473,17 +397,17 @@ export function App(): React.ReactElement {
     setDownloads((prev) =>
       mergeDownloads(prev, [...res.enqueued, ...res.duplicates], new Set([item.url]))
     );
-  };
+  }, []);
 
-  const handleEnqueueItems = async (items: DownloadEnqueueItem[]) => {
+  const handleEnqueueItems = useCallback(async (items: DownloadEnqueueItem[]) => {
     if (items.length === 0) return;
     const res = await window.api.enqueueDownloads(items);
     if (res.enqueued.length > 0 || res.duplicates.length > 0) {
       setDownloads((prev) => mergeDownloads(prev, [...res.enqueued, ...res.duplicates]));
     }
-  };
+  }, []);
 
-  const handleCancelDownload = async (download: DownloadSummary) => {
+  const handleCancelDownload = useCallback(async (download: DownloadSummary) => {
     if (download.id.startsWith('optimistic:')) {
       setDownloads((prev) => prev.filter((d) => d.id !== download.id));
       return;
@@ -492,109 +416,48 @@ export function App(): React.ReactElement {
     if (updated) {
       setDownloads((prev) => mergeDownloads(prev, [updated]));
     }
-  };
+  }, []);
 
-  const handleSelectSite = (nextSite: string) => {
-    setSite(nextSite);
-    setCategoryUrl('');
-    setPage(1);
-  };
+  const handleCategoryStateChange = useCallback(
+    (category: VideoCategoryTab, updater: (prev: CategoryTabState) => CategoryTabState) => {
+      setTabStates((prev) => ({
+        ...prev,
+        [category]: updater(prev[category]),
+      }));
+    },
+    []
+  );
+
+  const handleCheckAvailability = useCallback(() => {
+    lastAutoDismissRunRef.current = -1;
+    setShowSplash(true);
+    setProbeRunId((n) => n + 1);
+  }, []);
 
   const handleSidebarNav = (id: NavTab) => {
     setPreviewVideo(null);
     if (tab === id) {
-      if (id === 'browse') {
-        setSite('all');
-        setCategoryUrl('');
-        setPage(1);
-        setSearchInput('');
-        setDebouncedSearch('');
-        setBrowseResetNonce((n) => n + 1);
-      } else if (id === 'erome') {
-        setEromeResetNonce((n) => n + 1);
-      } else if (id === 'bookmarks') {
-        setBookmarkQuery('');
-        setBookmarksResetNonce((n) => n + 1);
-      } else if (id === 'history') {
-        setHistoryResetNonce((n) => n + 1);
+      if (id === 'jav' || id === 'hentai' || id === 'classic') {
+        setTabStates((prev) => ({
+          ...prev,
+          [id]: {
+            ...createDefaultCategoryTabState(),
+            resetNonce: prev[id].resetNonce + 1,
+          },
+        }));
+      } else if (id === 'albums') {
+        if (albumSite === 'coomer') {
+          setCoomerResetNonce((n) => n + 1);
+        } else {
+          setEromeResetNonce((n) => n + 1);
+        }
+      } else if (id === 'home') {
+        setHomeResetNonce((n) => n + 1);
       }
       return;
     }
     setTab(id);
   };
-
-  const categories = categoriesQuery.data ?? [];
-  const activeQueries = isSearching ? searchQueries : browseQueries;
-  const activeTargetSites = isSearching ? searchTargetSites : browseTargetSites;
-
-  const activeBrowseItems = useMemo(() => {
-    const lists = activeQueries
-      .map((q) => q.data?.items)
-      .filter((items): items is VideoCard[] => Array.isArray(items) && items.length > 0);
-    return lists.length === 1 ? lists[0] : interleaveLists(lists);
-  }, [activeQueries]);
-
-  const hasMore = activeQueries.some((q) => q.data?.has_more);
-  const isInitialLoading =
-    activeTargetSites.length > 0 &&
-    activeBrowseItems.length === 0 &&
-    activeQueries.some((q) => q.isLoading);
-  const pendingCount = activeQueries.filter((q) => q.isFetching).length;
-  const allQueriesErrored =
-    activeTargetSites.length > 0 &&
-    activeBrowseItems.length === 0 &&
-    activeQueries.every((q) => q.isError);
-  const firstQueryError = activeQueries.find((q) => q.error)?.error;
-
-  const prefetchNextPage = useCallback(() => {
-    if (!sidecarReady || !hasMore || tab !== 'browse') return;
-    const nextPage = page + 1;
-    if (isSearching) {
-      for (let i = 0; i < searchTargetSites.length; i += 1) {
-        if (!searchQueries[i]?.data?.has_more) continue;
-        const sKey = searchTargetSites[i];
-        void queryClient.prefetchQuery({
-          queryKey: ['search', sKey, debouncedSearch, nextPage],
-          queryFn: () => window.api.searchVideos({ site: sKey, query: debouncedSearch, page: nextPage }),
-        });
-      }
-      return;
-    }
-
-    for (let i = 0; i < browseTargetSites.length; i += 1) {
-      if (!browseQueries[i]?.data?.has_more) continue;
-      const sKey = browseTargetSites[i];
-      void queryClient.prefetchQuery({
-        queryKey: ['browse', sKey, effectiveCategoryUrl, nextPage],
-        queryFn: () =>
-          window.api.fetchBrowse({ site: sKey, url: effectiveCategoryUrl, page: nextPage }),
-      });
-    }
-  }, [
-    sidecarReady,
-    hasMore,
-    tab,
-    page,
-    isSearching,
-    searchTargetSites,
-    searchQueries,
-    debouncedSearch,
-    browseTargetSites,
-    browseQueries,
-    effectiveCategoryUrl,
-    queryClient,
-  ]);
-
-  // Automatically prefetch page + 1 in the background once current browse page settles.
-  useEffect(() => {
-    if (showSplash || tab !== 'browse' || isSearching || !sidecarReady || !hasMore || isInitialLoading) {
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      prefetchNextPage();
-    }, 350);
-    return () => window.clearTimeout(timer);
-  }, [showSplash, tab, isSearching, sidecarReady, hasMore, isInitialLoading, prefetchNextPage]);
 
   const activeDownloadsCount = useMemo(
     () =>
@@ -609,15 +472,36 @@ export function App(): React.ReactElement {
   );
 
   const tabTitles: Record<NavTab, { title: string; subtitle: string }> = {
-    browse: { title: 'Harbour', subtitle: 'Discover & stream across platforms' },
-    erome: { title: 'Erome', subtitle: 'Albums & media collections' },
-    bookmarks: { title: 'Bookmarks', subtitle: 'Saved library' },
-    history: { title: 'History', subtitle: 'Recently watched' },
+    home: { title: 'Home', subtitle: 'Saved bookmarks & recently watched' },
+    jav: { title: 'Jav', subtitle: 'Japanese adult video platforms' },
+    hentai: { title: 'Hentai', subtitle: 'Anime & 3D hentai platforms' },
+    albums: { title: 'Albums', subtitle: 'Galleries & creator media collections' },
+    desi: { title: 'Desi', subtitle: 'Regional platforms' },
+    classic: { title: 'Classic', subtitle: 'General video platforms' },
     downloads: { title: 'Downloads', subtitle: 'Queue & transfers' },
-    settings: { title: 'Settings', subtitle: 'Engine, paths & preferences' },
+    settings: { title: 'Settings', subtitle: 'Engine, sources & preferences' },
   };
 
   const isMac = window.api.platform === 'darwin';
+
+  const navSections: Array<Array<{ id: NavTab; label: string; icon: React.ComponentType<{ size?: number; style?: React.CSSProperties }> }>> = [
+    [{ id: 'home', label: 'Home', icon: Home }],
+    [
+      { id: 'jav', label: 'Jav', icon: Compass },
+      { id: 'hentai', label: 'Hentai', icon: Sparkles },
+      { id: 'albums', label: 'Albums', icon: Images },
+      { id: 'desi', label: 'Desi', icon: Tv },
+      { id: 'classic', label: 'Classic', icon: Film },
+    ],
+    [
+      { id: 'downloads', label: 'Downloads', icon: Download },
+      { id: 'settings', label: 'Settings', icon: Settings },
+    ],
+  ];
+
+  const activeAlbumSite = enabledAlbumSites.some((s) => s.key === albumSite)
+    ? albumSite
+    : enabledAlbumSites[0]?.key ?? null;
 
   return (
     <div
@@ -656,6 +540,7 @@ export function App(): React.ReactElement {
           </filter>
         </defs>
       </svg>
+
       <div style={{ width: 74, flexShrink: 0, height: '100%', position: 'relative', zIndex: 60 }}>
         <aside
           onMouseEnter={() => setSidebarHovered(true)}
@@ -685,52 +570,57 @@ export function App(): React.ReactElement {
             }}
           />
 
-          {(
-            [
-              { id: 'browse', label: 'Browse', icon: Compass },
-              { id: 'erome', label: 'Erome', icon: Images },
-              { id: 'bookmarks', label: 'Bookmarks', icon: Bookmark },
-              { id: 'history', label: 'History', icon: History },
-              { id: 'downloads', label: 'Downloads', icon: Download },
-              { id: 'settings', label: 'Settings', icon: Settings },
-            ] as const
-          ).map(({ id, label, icon: Icon }) => {
-            const active = tab === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                title={label}
-                onClick={() => handleSidebarNav(id)}
-                className={`tab-switcher-item app-no-drag ${active ? 'tab-switcher-active' : 'tab-switcher-inactive'}`}
-                style={{
-                  justifyContent: 'flex-start',
-                  gap: 12,
-                  height: 42,
-                  padding: '0 12px',
-                  fontSize: 13.5,
-                  fontWeight: active ? 600 : 500,
-                  textAlign: 'left',
-                  flexShrink: 0,
-                  overflow: 'hidden',
-                }}
-              >
-                <Icon size={18} style={{ flexShrink: 0 }} />
-                <span
+          {navSections.map((group, groupIdx) => (
+            <React.Fragment key={groupIdx}>
+              {groupIdx > 0 && (
+                <div
                   style={{
-                    opacity: sidebarHovered ? 1 : 0,
-                    transform: sidebarHovered ? 'translateX(0)' : 'translateX(-8px)',
-                    transition: sidebarHovered
-                      ? 'opacity 340ms cubic-bezier(0.22, 1, 0.36, 1) 60ms, transform 420ms cubic-bezier(0.22, 1, 0.36, 1)'
-                      : 'opacity 180ms ease, transform 260ms ease',
-                    pointerEvents: 'none',
+                    height: 1,
+                    margin: '4px 8px',
+                    backgroundColor: 'var(--border-hairline)',
+                    flexShrink: 0,
                   }}
-                >
-                  {label}
-                </span>
-              </button>
-            );
-          })}
+                />
+              )}
+              {group.map(({ id, label, icon: Icon }) => {
+                const active = tab === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    title={label}
+                    onClick={() => handleSidebarNav(id)}
+                    className={`tab-switcher-item app-no-drag ${active ? 'tab-switcher-active' : 'tab-switcher-inactive'}`}
+                    style={{
+                      justifyContent: 'flex-start',
+                      gap: 12,
+                      height: 42,
+                      padding: '0 12px',
+                      fontSize: 13.5,
+                      fontWeight: active ? 600 : 500,
+                      textAlign: 'left',
+                      flexShrink: 0,
+                      overflow: 'hidden',
+                    }}
+                  >
+                    <Icon size={18} style={{ flexShrink: 0 }} />
+                    <span
+                      style={{
+                        opacity: sidebarHovered ? 1 : 0,
+                        transform: sidebarHovered ? 'translateX(0)' : 'translateX(-8px)',
+                        transition: sidebarHovered
+                          ? 'opacity 340ms cubic-bezier(0.22, 1, 0.36, 1) 60ms, transform 420ms cubic-bezier(0.22, 1, 0.36, 1)'
+                          : 'opacity 180ms ease, transform 260ms ease',
+                        pointerEvents: 'none',
+                      }}
+                    >
+                      {label}
+                    </span>
+                  </button>
+                );
+              })}
+            </React.Fragment>
+          ))}
         </aside>
       </div>
 
@@ -766,413 +656,228 @@ export function App(): React.ReactElement {
             />
           )}
 
-          {tab === 'browse' && (
+          {tab === 'home' && !previewVideo && (
+            <HomeView
+              bookmarkedUrls={bookmarkedUrls}
+              downloadsByUrl={downloadsByUrl}
+              onToggleBookmark={(item) => void handleToggleBookmark(item)}
+              onOpenVideo={(item) => void handleOpenVideo(item)}
+              onDownloadVideo={(item) => void handleDownloadVideo(item)}
+              onCancelDownload={(d) => void handleCancelDownload(d)}
+              scrollResetNonce={homeResetNonce}
+            />
+          )}
+
+          {(tab === 'jav' || tab === 'hentai' || tab === 'classic') && (
             <div
               style={{
                 display: previewVideo ? 'none' : 'flex',
                 flex: 1,
                 flexDirection: 'column',
-                gap: 14,
                 minHeight: 0,
               }}
             >
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 10,
-                  flexWrap: 'wrap',
-                  flexShrink: 0,
-                }}
-              >
-                <Select
-                  ariaLabel="Platform"
-                  value={site}
-                  onChange={handleSelectSite}
-                  height={40}
-                  options={[
-                    {
-                      value: 'all',
-                      label: 'All Platforms',
-                      disabled: availableSites.length === 0,
-                    },
-                    ...sites.map((s) => {
-                      const probe = probeResults[s.key];
-                      const unavailable = Boolean(
-                        probe && probe.status !== 'checking' && !probe.available
-                      );
-                      return {
-                        value: s.key,
-                        label: s.name,
-                        disabled: unavailable,
-                        badge: unavailable
-                          ? probe?.status === 'cf_required'
-                            ? 'CF'
-                            : 'Offline'
-                          : undefined,
-                      };
-                    }),
-                  ]}
-                />
+              <CategoryBrowseView
+                key={tab}
+                category={tab}
+                categoryLabel={VIDEO_CATEGORY_LABELS[tab]}
+                sites={enabledVideoSites.filter((s) => (s.category ?? 'classic') === tab)}
+                totalCategorySites={
+                  allSites.filter(
+                    (s) => (s.kind ?? 'video') === 'video' && (s.category ?? 'classic') === tab
+                  ).length
+                }
+                probeResults={probeResults}
+                sidecarReady={sidecarReady}
+                showSplash={showSplash}
+                isActive={!previewVideo}
+                state={tabStates[tab]}
+                onStateChange={handleCategoryStateChange}
+                bookmarkedUrls={bookmarkedUrls}
+                downloadsByUrl={downloadsByUrl}
+                onToggleBookmark={(item) => void handleToggleBookmark(item)}
+                onOpenVideo={(item) => void handleOpenVideo(item)}
+                onDownloadVideo={(item) => void handleDownloadVideo(item)}
+                onCancelDownload={(d) => void handleCancelDownload(d)}
+                onCheckAvailability={handleCheckAvailability}
+                onOpenSettings={() => handleSidebarNav('settings')}
+              />
+            </div>
+          )}
 
-                <div
-                  style={{
-                    position: 'relative',
-                    flex: 1,
-                    minWidth: 220,
-                    display: 'flex',
-                    alignItems: 'center',
-                  }}
-                >
-                  <Search
-                    size={15}
-                    style={{
-                      position: 'absolute',
-                      left: 14,
-                      color: 'var(--text-muted)',
-                      pointerEvents: 'none',
-                    }}
-                  />
-                  <input
-                    type="text"
-                    value={searchInput}
-                    onChange={(e) => setSearchInput(e.target.value)}
-                    placeholder={
-                      site === 'all'
-                        ? 'Search across all platforms…'
-                        : `Search ${sites.find((s) => s.key === site)?.name ?? site}…`
-                    }
-                    className="input-theme"
-                    style={{
-                      height: 40,
-                      padding: '0 36px 0 38px',
-                    }}
-                  />
-                  {searchInput && (
+          <div
+            style={{
+              display: tab === 'albums' && !previewVideo ? 'flex' : 'none',
+              flex: 1,
+              flexDirection: 'column',
+              gap: 14,
+              minHeight: 0,
+            }}
+          >
+            {enabledAlbumSites.length > 0 && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                {enabledAlbumSites.map((s) => {
+                  const active = activeAlbumSite === s.key;
+                  return (
                     <button
+                      key={s.key}
                       type="button"
-                      aria-label="Clear search"
-                      onClick={() => setSearchInput('')}
+                      onClick={() => {
+                        if (s.key === 'erome' || s.key === 'coomer') {
+                          setAlbumSite(s.key);
+                        }
+                      }}
+                      className={`tab-switcher-item ${active ? 'tab-switcher-active' : 'tab-switcher-inactive'}`}
                       style={{
-                        position: 'absolute',
-                        right: 10,
-                        width: 24,
-                        height: 24,
-                        borderRadius: 9999,
-                        border: 'none',
-                        background: 'transparent',
-                        color: 'var(--text-secondary)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        cursor: 'pointer',
+                        padding: '7px 16px',
+                        fontSize: 13,
+                        fontWeight: active ? 600 : 500,
+                        border: active ? 'none' : '1px solid var(--border-hairline)',
                       }}
                     >
-                      <X size={14} />
+                      {s.name}
                     </button>
-                  )}
-                </div>
-
-                {site === 'all' && pendingCount > 0 && activeBrowseItems.length > 0 && (
-                  <span
-                    className="pill-base pill-light font-metric"
-                    style={{ padding: '5px 10px', fontSize: 11.5 }}
-                    title="Streaming remaining platforms"
-                  >
-                    +{pendingCount} loading
-                  </span>
-                )}
-
-                <button
-                  type="button"
-                  title="Check platform availability"
-                  onClick={() => {
-                    lastAutoDismissRunRef.current = -1;
-                    setShowSplash(true);
-                    setProbeRunId((n) => n + 1);
-                  }}
-                  className="btn-base btn-outline"
-                  style={{ width: 40, height: 40, padding: 0, borderRadius: 9999 }}
-                >
-                  <Activity size={15} />
-                </button>
-
-                <button
-                  type="button"
-                  title="Refresh"
-                  onClick={() => {
-                    if (isSearching) {
-                      for (const sKey of searchTargetSites) {
-                        void queryClient.invalidateQueries({
-                          queryKey: ['search', sKey, debouncedSearch, page],
-                        });
-                      }
-                    } else {
-                      for (const sKey of browseTargetSites) {
-                        void queryClient.fetchQuery({
-                          queryKey: ['browse', sKey, effectiveCategoryUrl, page],
-                          queryFn: () =>
-                            window.api.fetchBrowse({
-                              site: sKey,
-                              url: effectiveCategoryUrl,
-                              page,
-                              forceRefresh: true,
-                            }),
-                        });
-                      }
-                    }
-                  }}
-                  className="btn-base btn-outline"
-                  style={{ width: 40, height: 40, padding: 0, borderRadius: 9999 }}
-                >
-                  <RefreshCw size={15} />
-                </button>
+                  );
+                })}
               </div>
+            )}
 
-              {site !== 'all' && !isSearching && categories.length > 0 && (
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', padding: '0 2px' }}>
-                  {categories.map((cat) => {
-                    const active = (categoryUrl || categories[0]?.url) === cat.url;
-                    return (
-                      <button
-                        key={cat.url}
-                        type="button"
-                        onClick={() => {
-                          setCategoryUrl(cat.url);
-                          setPage(1);
-                        }}
-                        className={`tab-switcher-item ${active ? 'tab-switcher-active' : 'tab-switcher-inactive'}`}
-                        style={{
-                          padding: '6px 14px',
-                          fontSize: 12.5,
-                          border: active ? 'none' : '1px solid var(--border-hairline)',
-                        }}
-                      >
-                        {cat.name}
-                      </button>
-                    );
-                  })}
+            {enabledAlbumSites.length === 0 && (
+              <div
+                style={{
+                  flex: 1,
+                  minHeight: 0,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  padding: 24,
+                }}
+              >
+                <div
+                  className="card-theme smooth-corners"
+                  style={{
+                    maxWidth: 440,
+                    width: '100%',
+                    padding: '28px 24px',
+                    borderRadius: 24,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    textAlign: 'center',
+                    gap: 14,
+                  }}
+                >
+                  <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700, color: 'var(--text-primary)' }}>
+                    All Album sources are disabled
+                  </h2>
+                  <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.55, color: 'var(--text-secondary)' }}>
+                    Enable Erome or Coomer in Settings to browse albums here.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => handleSidebarNav('settings')}
+                    className="btn-base btn-primary"
+                    style={{ height: 36, padding: '0 18px', fontSize: 13, borderRadius: 9999 }}
+                  >
+                    <Settings size={14} />
+                    <span>Open Settings</span>
+                  </button>
                 </div>
-              )}
+              </div>
+            )}
 
-              {allQueriesErrored ? (
-                <div className="pill-base pill-error" style={{ alignSelf: 'flex-start', padding: '8px 14px', fontSize: 13 }}>
-                  {isSearching ? 'Search failed' : `Failed to load ${site}`}:{' '}
-                  {firstQueryError instanceof Error
-                    ? firstQueryError.message
-                    : 'Unknown error'}
-                </div>
-              ) : (
-                <VideoGrid
-                  items={activeBrowseItems}
-                  bookmarkedUrls={bookmarkedUrls}
-                  showPlatform={site === 'all'}
-                  loading={isInitialLoading}
-                  downloadsByUrl={downloadsByUrl}
-                  onToggleBookmark={(item) => void handleToggleBookmark(item)}
-                  onOpen={(item) => void handleOpenVideo(item)}
-                  onDownload={(item) => void handleDownloadVideo(item)}
-                  onCancelDownload={(d) => void handleCancelDownload(d)}
-                  scrollResetKey={`${site}|${effectiveCategoryUrl}|${debouncedSearch}|${page}|${browseResetNonce}`}
-                  emptyMessage={
-                    isInitialLoading
-                      ? isSearching
-                        ? 'Searching…'
-                        : 'Loading videos…'
-                      : availableSites.length === 0
-                        ? 'No platforms are currently available. Click the check button to retry.'
-                        : isSearching
-                          ? 'No matching videos.'
-                          : 'No videos returned.'
-                  }
-                  footer={
-                    (activeBrowseItems.length > 0 || page > 1) && (
-                      <div
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          gap: 10,
-                          padding: '20px 0 18px',
-                        }}
-                      >
-                        <button
-                          type="button"
-                          disabled={page <= 1}
-                          onClick={() => setPage((p) => Math.max(1, p - 1))}
-                          className="btn-base btn-outline"
-                          style={{ width: 34, height: 34, padding: 0, borderRadius: 9999 }}
-                        >
-                          <ChevronLeft size={15} />
-                        </button>
-                        <span
-                          className="font-metric"
-                          style={{
-                            fontSize: 13,
-                            fontWeight: 600,
-                            color: 'var(--text-secondary)',
-                            minWidth: 64,
-                            textAlign: 'center',
-                          }}
-                        >
-                          Page {page}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={!hasMore}
-                          onMouseEnter={prefetchNextPage}
-                          onFocus={prefetchNextPage}
-                          onClick={() => setPage((p) => p + 1)}
-                          className="btn-base btn-outline"
-                          style={{ width: 34, height: 34, padding: 0, borderRadius: 9999 }}
-                        >
-                          <ChevronRight size={15} />
-                        </button>
-                      </div>
-                    )
-                  }
-                />
-              )}
+            <div
+              style={{
+                display: activeAlbumSite === 'erome' ? 'flex' : 'none',
+                flex: 1,
+                minHeight: 0,
+              }}
+            >
+              <EromePage
+                isActive={tab === 'albums' && activeAlbumSite === 'erome' && !previewVideo}
+                sidecarReady={sidecarReady}
+                downloadsByUrl={downloadsByUrl}
+                onEnqueueItems={handleEnqueueItems}
+                onCancelDownload={handleCancelDownload}
+                homeResetNonce={coomerResetNonce}
+              />
             </div>
-          )}
 
-          <div style={{ display: tab === 'erome' && !previewVideo ? 'flex' : 'none', flex: 1, minHeight: 0 }}>
-            <EromePage
-              isActive={tab === 'erome' && !previewVideo}
-              sidecarReady={sidecar?.state === 'ready'}
-              downloadsByUrl={downloadsByUrl}
-              onEnqueueItems={handleEnqueueItems}
-              onCancelDownload={handleCancelDownload}
-              homeResetNonce={eromeResetNonce}
-            />
+            <div
+              style={{
+                display: activeAlbumSite === 'coomer' ? 'flex' : 'none',
+                flex: 1,
+                minHeight: 0,
+              }}
+            >
+              <CoomerPage
+                isActive={tab === 'albums' && activeAlbumSite === 'coomer' && !previewVideo}
+                sidecarReady={sidecarReady}
+                downloadsByUrl={downloadsByUrl}
+                onEnqueueItems={handleEnqueueItems}
+                onCancelDownload={handleCancelDownload}
+                homeResetNonce={coomerResetNonce}
+              />
+            </div>
           </div>
 
-          {tab === 'bookmarks' && (
+          {tab === 'desi' && !previewVideo && (
             <div
               style={{
-                display: previewVideo ? 'none' : 'flex',
                 flex: 1,
-                flexDirection: 'column',
-                gap: 14,
                 minHeight: 0,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                padding: 24,
               }}
             >
               <div
+                className="card-theme smooth-corners"
                 style={{
+                  maxWidth: 440,
+                  width: '100%',
+                  padding: '32px 28px',
+                  borderRadius: 24,
                   display: 'flex',
+                  flexDirection: 'column',
                   alignItems: 'center',
-                  gap: 12,
-                  flexShrink: 0,
+                  textAlign: 'center',
+                  gap: 14,
                 }}
               >
-                <div style={{ position: 'relative', flex: 1, display: 'flex', alignItems: 'center' }}>
-                  <Search
-                    size={15}
-                    style={{
-                      position: 'absolute',
-                      left: 14,
-                      color: 'var(--text-muted)',
-                      pointerEvents: 'none',
-                    }}
-                  />
-                  <input
-                    type="text"
-                    value={bookmarkQuery}
-                    onChange={(e) => setBookmarkQuery(e.target.value)}
-                    placeholder="Instant FTS5 search bookmarks (title, code, actress, tag)…"
-                    className="input-theme"
-                    style={{ height: 40, padding: '0 14px 0 38px' }}
-                  />
-                </div>
-                <span className="pill-base pill-light font-metric" style={{ padding: '6px 12px' }}>
-                  {bookmarksQuery.data?.length ?? 0} saved
-                </span>
-              </div>
-
-              <VideoGrid
-                items={(bookmarksQuery.data ?? []).map((b) => ({
-                  url: b.url,
-                  site_name: b.site_name,
-                  code: b.code,
-                  title: b.title,
-                  thumbnail: b.thumbnail,
-                  duration: b.duration,
-                  tags: b.tags,
-                }))}
-                bookmarkedUrls={bookmarkedUrls}
-                showPlatform
-                loading={bookmarksQuery.isLoading}
-                downloadsByUrl={downloadsByUrl}
-                onToggleBookmark={(item) => void handleToggleBookmark(item)}
-                onOpen={(item) => void handleOpenVideo(item)}
-                onDownload={(item) => void handleDownloadVideo(item)}
-                onCancelDownload={(d) => void handleCancelDownload(d)}
-                scrollResetKey={bookmarksResetNonce}
-                emptyMessage="No bookmarks saved yet."
-              />
-            </div>
-          )}
-
-          {tab === 'history' && (
-            <div
-              style={{
-                display: previewVideo ? 'none' : 'flex',
-                flex: 1,
-                flexDirection: 'column',
-                gap: 14,
-                minHeight: 0,
-              }}
-            >
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  flexShrink: 0,
-                }}
-              >
-                <span style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-primary)' }}>
-                  Recent Watch History
-                </span>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await window.api.clearHistory();
-                    await queryClient.invalidateQueries({ queryKey: ['history'] });
+                <div
+                  style={{
+                    width: 52,
+                    height: 52,
+                    borderRadius: 16,
+                    background: 'rgba(63, 91, 221, 0.14)',
+                    color: 'var(--accent-cobalt)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
                   }}
-                  className="btn-base btn-outline"
-                  style={{ height: 34, padding: '0 14px', fontSize: 12.5, borderRadius: 9999 }}
                 >
-                  <Trash2 size={13} />
-                  <span>Clear History</span>
-                </button>
+                  <Tv size={24} />
+                </div>
+                <span className="pill-base pill-info" style={{ fontSize: 11.5, fontWeight: 600 }}>
+                  Coming Soon
+                </span>
+                <h2 style={{ margin: 0, fontSize: 20, fontWeight: 700, color: 'var(--text-primary)' }}>
+                  Desi Sources
+                </h2>
+                <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.6, color: 'var(--text-secondary)' }}>
+                  Dedicated regional platforms for this category are planned and will appear here
+                  once added.
+                </p>
               </div>
-
-              <VideoGrid
-                items={(historyQuery.data ?? []).map((h) => ({
-                  url: h.url,
-                  site_name: h.site_name,
-                  title: h.title,
-                  thumbnail: h.thumbnail,
-                  duration: h.duration,
-                }))}
-                bookmarkedUrls={bookmarkedUrls}
-                showPlatform
-                loading={historyQuery.isLoading}
-                downloadsByUrl={downloadsByUrl}
-                onToggleBookmark={(item) => void handleToggleBookmark(item)}
-                onOpen={(item) => void handleOpenVideo(item)}
-                onDownload={(item) => void handleDownloadVideo(item)}
-                onCancelDownload={(d) => void handleCancelDownload(d)}
-                scrollResetKey={historyResetNonce}
-                emptyMessage="No watch history yet."
-              />
             </div>
           )}
 
           {tab === 'downloads' && !previewVideo && (
             <DownloadsPage
               downloads={downloads}
+              sites={allSites}
               onRefreshList={async () => {
                 const list = await window.api.listDownloads();
                 setDownloads(list);
@@ -1186,16 +891,13 @@ export function App(): React.ReactElement {
 
       {showSplash && (
         <SplashScreen
-          sites={sites}
+          sites={enabledVideoSites}
           sidecar={sidecar}
           results={probeResults}
           checking={probingSites}
           verifyingSite={verifyingSite}
           onVerifyCf={(sKey) => void handleVerifyCfSite(sKey)}
-          onRetryAll={() => {
-            lastAutoDismissRunRef.current = -1;
-            setProbeRunId((n) => n + 1);
-          }}
+          onRetryAll={handleCheckAvailability}
           onContinue={() => {
             lastAutoDismissRunRef.current = probeRunId;
             setShowSplash(false);

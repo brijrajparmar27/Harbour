@@ -1,27 +1,77 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { FolderOpen, RefreshCw, Save } from 'lucide-react';
-import type { AppSettings, ExternalPlayerKind, LegacyImportResult, ProxyConfig } from '../../shared/ipc';
+import type {
+  AppSettings,
+  ExternalPlayerKind,
+  LegacyImportResult,
+  ProxyConfig,
+  SiteCategory,
+  SiteInfo,
+} from '../../shared/ipc';
 import { Select } from '../components/ui/Select';
 import { Switch } from '../components/ui/Switch';
 
+const SITE_CATEGORY_GROUPS: Array<{ key: SiteCategory; label: string }> = [
+  { key: 'jav', label: 'Jav' },
+  { key: 'hentai', label: 'Hentai' },
+  { key: 'classic', label: 'Classic' },
+  { key: 'albums', label: 'Albums' },
+];
+
 export function SettingsPage(): React.ReactElement {
+  const queryClient = useQueryClient();
   const [form, setForm] = useState<AppSettings | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [importNotice, setImportNotice] = useState<string | null>(null);
 
+  const sitesQuery = useQuery({
+    queryKey: ['sites'],
+    queryFn: () => window.api.listSites(),
+  });
+
   useEffect(() => {
     void window.api.getSettings().then((s) => setForm(s));
   }, []);
+
+  const groupedSites = useMemo(() => {
+    const allSites = sitesQuery.data ?? [];
+    return SITE_CATEGORY_GROUPS.map((group) => ({
+      ...group,
+      sites: allSites.filter((s: SiteInfo) => (s.category ?? 'classic') === group.key),
+    })).filter((g) => g.sites.length > 0);
+  }, [sitesQuery.data]);
 
   if (!form) {
     return <div style={{ color: 'var(--text-secondary)', fontSize: 13.5 }}>Loading settings…</div>;
   }
 
+  const disabledSet = new Set((form.disabledSites ?? []).map((s) => s.toLowerCase()));
+
   const updateField = <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
     setForm((prev) => (prev ? { ...prev, [key]: value } : prev));
     setSaveNotice(null);
+  };
+
+  const handleToggleSite = async (siteKey: string, enabled: boolean) => {
+    const key = siteKey.toLowerCase();
+    const next = new Set((form.disabledSites ?? []).map((s) => s.toLowerCase()));
+    if (enabled) {
+      next.delete(key);
+    } else {
+      next.add(key);
+    }
+    const nextDisabled = Array.from(next);
+    updateField('disabledSites', nextDisabled);
+    try {
+      const saved = await window.api.setSettings({ disabledSites: nextDisabled });
+      queryClient.setQueryData(['settings'], saved);
+      void queryClient.invalidateQueries({ queryKey: ['settings'] });
+    } catch (err) {
+      setSaveNotice(err instanceof Error ? err.message : 'Failed to update site setting.');
+    }
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -31,6 +81,8 @@ export function SettingsPage(): React.ReactElement {
     try {
       const saved = await window.api.setSettings(form);
       setForm(saved);
+      queryClient.setQueryData(['settings'], saved);
+      void queryClient.invalidateQueries({ queryKey: ['settings'] });
       setSaveNotice('Settings saved.');
     } catch (err) {
       setSaveNotice(err instanceof Error ? err.message : 'Failed to save settings.');
@@ -279,6 +331,95 @@ export function SettingsPage(): React.ReactElement {
                 </button>
               </div>
             </label>
+          </div>
+        </section>
+
+        <section style={sectionStyle}>
+          <div style={sectionTitleStyle}>Sites & Sources</div>
+          <div style={{ fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+            Enable or disable sources in category tabs. Changes apply immediately while direct URL
+            downloads remain available.
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            {groupedSites.map((group) => (
+              <div
+                key={group.key}
+                className="card-theme"
+                style={{
+                  padding: '14px 16px',
+                  borderRadius: 16,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 12,
+                }}
+              >
+                <div
+                  style={{
+                    fontSize: 12,
+                    fontWeight: 700,
+                    letterSpacing: '0.04em',
+                    textTransform: 'uppercase',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  {group.label}
+                </div>
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))',
+                    gap: 12,
+                  }}
+                >
+                  {group.sites.map((s) => {
+                    const enabled = !disabledSet.has(s.key.toLowerCase());
+                    return (
+                      <div
+                        key={s.key}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 10,
+                          padding: '6px 10px',
+                          borderRadius: 12,
+                          backgroundColor: 'var(--surface-input-inset)',
+                          border: '1px solid var(--border-hairline)',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                          <span
+                            style={{
+                              fontSize: 13.5,
+                              fontWeight: 600,
+                              color: 'var(--text-primary)',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {s.name}
+                          </span>
+                          {s.supportsCf && (
+                            <span
+                              className="pill-base pill-light"
+                              style={{ fontSize: 10, padding: '1px 6px' }}
+                              title="May require Cloudflare check"
+                            >
+                              CF
+                            </span>
+                          )}
+                        </div>
+                        <Switch
+                          checked={enabled}
+                          onChange={(checked) => void handleToggleSite(s.key, checked)}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
           </div>
         </section>
 

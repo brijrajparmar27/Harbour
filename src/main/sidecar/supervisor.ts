@@ -3,8 +3,9 @@ import { spawn, type ChildProcess } from 'child_process';
 import crypto from 'crypto';
 import path from 'path';
 import readline from 'readline';
-import type { ProxyConfig, SidecarStatus } from '../../shared/ipc';
+import type { ProxyConfig, SidecarStatus, SiteInfo } from '../../shared/ipc';
 import { getProxyConfig, getSiteSessions } from '../db/sqlite';
+import { siteRegistry } from '../sites/site-registry';
 import { SidecarWsClient } from './ws-client';
 
 export function parseElectronProxyString(pacResult: string): string {
@@ -128,6 +129,16 @@ export class SidecarSupervisor {
 
       await this.wsClient.connect(ready.port, this.authToken);
       await this.replaySyncConfig();
+      try {
+        const res = await this.wsClient.sendCommand<{ sites: SiteInfo[] }>({
+          cmd: 'sites.list',
+        });
+        if (Array.isArray(res?.sites) && res.sites.length > 0) {
+          siteRegistry.hydrate(res.sites);
+        }
+      } catch (err) {
+        console.warn('[supervisor] Failed to hydrate site registry from sidecar:', err);
+      }
       console.log(
         `[supervisor] Sidecar ready (pid=${ready.pid}, port=${ready.port}) and sync_config replayed`
       );

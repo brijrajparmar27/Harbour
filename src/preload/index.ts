@@ -4,6 +4,9 @@ import type {
   BookmarkSummary,
   BrowseResult,
   CategoryInfo,
+  CoomerCreatorsResult,
+  CoomerPostDetail,
+  CoomerPostsResult,
   DownloadEnqueueItem,
   DownloadEnqueueResult,
   DownloadSummary,
@@ -125,6 +128,25 @@ const api = {
   }): Promise<EromeBrowseResult> => ipcRenderer.invoke('erome:browse', args ?? {}),
   eromeSearch: (args: { query: string; page?: number }): Promise<EromeBrowseResult> =>
     ipcRenderer.invoke('erome:search', args),
+
+  coomerCreators: (args?: {
+    query?: string;
+    service?: string;
+    sort?: string;
+    page?: number;
+    limit?: number;
+  }): Promise<CoomerCreatorsResult> => ipcRenderer.invoke('coomer:creators', args ?? {}),
+  coomerPosts: (args?: {
+    service?: string;
+    user?: string;
+    query?: string;
+    page?: number;
+  }): Promise<CoomerPostsResult> => ipcRenderer.invoke('coomer:posts', args ?? {}),
+  coomerPost: (args: {
+    service: string;
+    user: string;
+    postId: string;
+  }): Promise<CoomerPostDetail> => ipcRenderer.invoke('coomer:post', args),
 
   startPreview: (args: {
     url: string;

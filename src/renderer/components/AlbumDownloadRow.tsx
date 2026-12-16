@@ -174,6 +174,12 @@ export const AlbumDownloadRow = React.memo(function AlbumDownloadRow({
     }
   };
 
+  const siteName = useMemo(() => {
+    const raw = jobs.find((j) => j.site_name && j.site_name.trim())?.site_name.trim() ?? '';
+    return raw || 'Album';
+  }, [jobs]);
+  const albumBadgeLabel = siteName.toLowerCase() === 'album' ? 'Album' : `${siteName} Album`;
+
   const statePillClass =
     stats.overallState === 'completed'
       ? 'pill-success'
@@ -215,7 +221,7 @@ export const AlbumDownloadRow = React.memo(function AlbumDownloadRow({
           </button>
 
           <span className="pill-base pill-info" style={{ fontSize: 11, fontWeight: 600 }}>
-            Erome Album
+            {albumBadgeLabel}
           </span>
 
           <span className="pill-base pill-light font-metric" style={{ fontSize: 11 }}>

@@ -16,6 +16,7 @@ from sites.crawler_utils import (
     resolve_unique_output_paths,
     site_key_from_url,
 )
+from sites.manifest import get_manifest
 from sites.url_handlers import resolve_stream
 
 ActiveJob = Union[HlsDownloadJob, Mp4DownloadJob, DirectFileDownloadJob]
@@ -164,8 +165,8 @@ class DownloadManager:
             or not part_path
         )
 
-        target_hint = (resolved_url or page_url or "").lower()
-        site_key = "erome" if "erome.com" in target_hint else site_key_from_url(resolved_url or page_url)
+        site_key = site_key_from_url(page_url) or site_key_from_url(resolved_url)
+        manifest = get_manifest(site_key) if site_key else None
         needs_fake_header_strip = True
 
         try:
@@ -189,7 +190,7 @@ class DownloadManager:
                     "part_path": part_path,
                     "output_path": output_path,
                     "title": title,
-                    "site_name": str(spec.get("site_name") or ("Erome" if site_key == "erome" else "")),
+                    "site_name": str(spec.get("site_name") or (manifest.name if manifest else "")),
                     "resolved_at": resolved_at,
                 })
             elif needs_resolve:

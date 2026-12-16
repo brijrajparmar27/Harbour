@@ -1,0 +1,16 @@
+{
+  "id": 156986,
+  "uuid": "4710d0e9-43ff-43e9-9bf0-7f383e920b30",
+  "shortUUID": "9LYLcLMMiWZexdx1tabcjh",
+  "name": "FPRE-249 - Midnight Guest",
+  "duration": 9861,
+  "thumbnailPath": "https://img.pigav.com/lazy-static/thumbnails/b88c6d85.jpg",
+  "files": [],
+  "streamingPlaylists": [
+    {
+      "id": 11030565,
+      "type": 1,
+      "playlistUrl": "https://peertube-playlists.example.com/hls/4710d0e9/master.m3u8"
+    }
+  ]
+}

@@ -5,16 +5,8 @@ import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
-from http_pools import DEFAULT_USER_AGENT, interactive_pool, runtime_config
-
-MIRRORS: Dict[str, List[str]] = {
-    "missav": ["missav.ai", "missav.ws", "missav123.com", "missav.live"],
-    "jable": ["jable.tv", "fs1.app"],
-    "supjav": ["supjav.com", "supjav.net", "supjav.org"],
-    "hanime1": ["hanime1.me"],
-    "hanimetv": ["hanime.tv"],
-    "tnaflix": ["www.tnaflix.com"],
-}
+from http_pools import DEFAULT_USER_AGENT, host_limiter, interactive_pool, runtime_config
+from sites.manifest import MIRRORS, site_key_from_url
 
 _active_hosts: Dict[str, str] = {}
 _CODE_RE = re.compile(r"([a-zA-Z]{2,6}[ _\-]?\d{3,6})")
@@ -39,23 +31,6 @@ def extract_video_code(text: str) -> str:
     if not m:
         return ""
     return m.group(1).upper().replace(" ", "").replace("_", "-")
-
-
-def site_key_from_url(url: str) -> str:
-    host = (urlsplit(url or "").netloc or "").lower()
-    if "jable" in host or "fs1.app" in host:
-        return "jable"
-    if "missav" in host:
-        return "missav"
-    if "supjav" in host:
-        return "supjav"
-    if "hanime1" in host:
-        return "hanime1"
-    if "hanime.tv" in host:
-        return "hanimetv"
-    if "tnaflix" in host:
-        return "tnaflix"
-    return ""
 
 
 def swap_host(url: str, host: str) -> str:
@@ -87,6 +62,7 @@ async def fetch_with_mirrors(
     timeout: float = 10.0,
     headers_factory: Optional[Callable[[str], Dict[str, str]]] = None,
     cookies_factory: Optional[Callable[[str], Dict[str, str]]] = None,
+    http_version: Optional[Any] = None,
 ) -> Tuple[Optional[Any], Optional[str], str]:
     """Async mirror-rotating GET using InteractivePool.
 
@@ -109,7 +85,7 @@ async def fetch_with_mirrors(
         order = list(mirrors)
 
     saw_real = False
-    last_cf_host: Optional[str] = None
+    cf_hosts: List[str] = []
 
     for host in order:
         target = swap_host(url, host)
@@ -134,19 +110,28 @@ async def fetch_with_mirrors(
             r = None
             for _attempt in range(2):
                 try:
-                    r = await interactive_pool.get(
-                        target,
-                        headers=hdrs or None,
-                        cookies=cookies,
-                        timeout=timeout,
-                    )
+                    async with host_limiter.acquire(target, site_key=site_key):
+                        get_kwargs: Dict[str, Any] = {
+                            "headers": hdrs or None,
+                            "cookies": cookies,
+                            "timeout": timeout,
+                        }
+                        if http_version is not None:
+                            get_kwargs["http_version"] = http_version
+                        r = await interactive_pool.get(target, **get_kwargs)
                     break
                 except Exception:
                     r = None
             if r is None:
                 continue
+            status = getattr(r, "status_code", 0)
+            if status in (429, 503):
+                host_limiter.record_throttle(target, status, site_key=site_key)
+            elif status and status < 400:
+                host_limiter.record_success(target, site_key=site_key)
             if is_cf_interstitial(r):
-                last_cf_host = host
+                if host not in cf_hosts:
+                    cf_hosts.append(host)
                 resp = r
                 continue
             resp = r
@@ -155,7 +140,8 @@ async def fetch_with_mirrors(
         if resp is None:
             continue
         if is_cf_interstitial(resp):
-            last_cf_host = host
+            if host not in cf_hosts:
+                cf_hosts.append(host)
             continue
 
         try:
@@ -176,8 +162,9 @@ async def fetch_with_mirrors(
             _active_hosts[site_key] = host
             return resp, host, "ok"
 
-    if not saw_real and last_cf_host:
-        raise CfChallengeRequiredError(last_cf_host, url)
+    if not saw_real and cf_hosts:
+        primary_cf_host = mirrors[0] if mirrors and mirrors[0] in cf_hosts else cf_hosts[0]
+        raise CfChallengeRequiredError(primary_cf_host, url)
 
     return None, None, ("empty" if saw_real else "blocked")
 
@@ -306,8 +293,17 @@ def select_m3u8_variant(playlists: List[Any], resolution_pref: str = "best") -> 
         bw = getattr(getattr(pl, "stream_info", None), "bandwidth", 0)
         return int(bw or 0)
 
-    if pref in ("1080", "1080p", "720", "720p", "480", "480p", "360", "360p"):
-        target = int(pref.rstrip("p"))
+    res_map = {
+        "4k": 2160, "2160": 2160, "2160p": 2160,
+        "2k": 1440, "1440": 1440, "1440p": 1440,
+        "1080": 1080, "1080p": 1080,
+        "720": 720, "720p": 720,
+        "480": 480, "480p": 480,
+        "360": 360, "360p": 360,
+        "240": 240, "240p": 240,
+    }
+    if pref in res_map:
+        target = res_map[pref]
         exact = [p for p in playlists if _height(p) == target]
         if exact:
             return max(exact, key=_bw)
@@ -334,8 +330,17 @@ def select_mp4_source(sources: List[Dict[str, Any]], resolution_pref: str = "bes
         except (TypeError, ValueError):
             return 0
 
-    if pref in ("1080", "1080p", "720", "720p", "480", "480p", "360", "360p"):
-        target = int(pref.rstrip("p"))
+    res_map = {
+        "4k": 2160, "2160": 2160, "2160p": 2160,
+        "2k": 1440, "1440": 1440, "1440p": 1440,
+        "1080": 1080, "1080p": 1080,
+        "720": 720, "720p": 720,
+        "480": 480, "480p": 480,
+        "360": 360, "360p": 360,
+        "240": 240, "240p": 240,
+    }
+    if pref in res_map:
+        target = res_map[pref]
         exact = [s for s in valid if _h(s) == target]
         if exact:
             return exact[0]

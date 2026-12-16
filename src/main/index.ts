@@ -41,11 +41,13 @@ import {
 import { solveCloudflareChallenge } from './cf/challenge-window';
 import { HanimeTvWorkerHost, resolveHanimeVendorPath } from './extractors/hanimetv-worker';
 import { QueueManager } from './jobs/queue-manager';
+import { registerCoomerIpcHandlers } from './coomer/coomer-ipc';
 import { registerEromeIpcHandlers } from './erome/erome-ipc';
 import { launchExternalPlayer } from './media/external-player';
 import { buildThumbUrl, registerThumbProtocol, ThumbCacheManager } from './media/thumb-protocol';
 import { SidecarSupervisor } from './sidecar/supervisor';
 import { SidecarError } from './sidecar/ws-client';
+import { siteRegistry } from './sites/site-registry';
 
 const processStartMs = Date.now();
 let mainWindow: BrowserWindow | null = null;
@@ -54,15 +56,6 @@ let thumbManager: ThumbCacheManager | null = null;
 let hanimeWorker: HanimeTvWorkerHost | null = null;
 let queueManager: QueueManager | null = null;
 let dbOpenMs = 0;
-
-const DEFAULT_SITES: SiteInfo[] = [
-  { key: 'jable', name: 'JableTV', defaultUrl: 'https://jable.tv/latest-updates/' },
-  { key: 'missav', name: 'MissAV', defaultUrl: 'https://missav.ai/en/today-hot' },
-  { key: 'supjav', name: 'SupJav', defaultUrl: 'https://supjav.com/' },
-  { key: 'hanime1', name: 'Hanime1', defaultUrl: 'https://hanime1.me/search?sort=%E6%9C%80%E6%96%B0%E4%B8%8A%E5%B8%82' },
-  { key: 'hanimetv', name: 'HanimeTV', defaultUrl: 'https://hanime.tv/browse/newest' },
-  { key: 'tnaflix', name: 'TnaFlix', defaultUrl: 'https://www.tnaflix.com/featured' },
-];
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -90,18 +83,6 @@ function mapCardThumb(card: VideoCard, fallbackSite: string): VideoCard {
     ...card,
     thumbnail: buildThumbUrl(card.thumbnail, card.site_name || fallbackSite),
   };
-}
-
-function siteKeyFromName(siteName: string): string {
-  const s = (siteName || '').toLowerCase();
-  if (s.includes('jable')) return 'jable';
-  if (s.includes('missav')) return 'missav';
-  if (s.includes('supjav')) return 'supjav';
-  if (s.includes('hanime1')) return 'hanime1';
-  if (s.includes('hanimetv') || s.includes('hanime.tv')) return 'hanimetv';
-  if (s.includes('tnaflix')) return 'tnaflix';
-  if (s.includes('erome')) return 'erome';
-  return s;
 }
 
 async function runWithCfRetry<T>(
@@ -165,6 +146,18 @@ function createMainWindow(whenReadyMs: number): BrowserWindow {
   });
   win.on('unmaximize', () => {
     win.webContents.send('window:maximizedChanged', false);
+  });
+
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        void shell.openExternal(parsed.toString());
+      }
+    } catch {
+      // Silently ignore malformed URLs or unsupported protocols
+    }
+    return { action: 'deny' };
   });
 
   win.once('ready-to-show', () => {
@@ -242,15 +235,19 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('sites:list', async (): Promise<SiteInfo[]> => {
     if (!supervisor?.getWsClient().isConnected()) {
-      return DEFAULT_SITES;
+      return siteRegistry.list();
     }
     try {
       const res = await supervisor.getWsClient().sendCommand<{ sites: SiteInfo[] }>({
         cmd: 'sites.list',
       });
-      return res.sites;
+      if (Array.isArray(res?.sites) && res.sites.length > 0) {
+        siteRegistry.hydrate(res.sites);
+        return res.sites;
+      }
+      return siteRegistry.list();
     } catch {
-      return DEFAULT_SITES;
+      return siteRegistry.list();
     }
   });
 
@@ -267,7 +264,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('sites:probe', async (_event, site: string): Promise<SiteProbeResult> => {
     if (!supervisor?.getWsClient().isConnected()) {
-      const meta = DEFAULT_SITES.find((s) => s.key === site);
+      const meta = siteRegistry.get(site);
       return {
         site,
         name: meta?.name ?? site,
@@ -297,7 +294,7 @@ function registerIpcHandlers(): void {
       }
       return res;
     } catch (err) {
-      const meta = DEFAULT_SITES.find((s) => s.key === site);
+      const meta = siteRegistry.get(site);
       return {
         site,
         name: meta?.name ?? site,
@@ -344,8 +341,7 @@ function registerIpcHandlers(): void {
       }
 
       if (!supervisor) throw new Error('Sidecar supervisor not initialized');
-      const fallbackUrl =
-        url || DEFAULT_SITES.find((s) => s.key === site)?.defaultUrl || 'https://jable.tv/';
+      const fallbackUrl = url || siteRegistry.getDefaultUrl(site) || 'https://jable.tv/';
 
       const fresh = await runWithCfRetry(fallbackUrl, () =>
         supervisor!.getWsClient().sendCommand<BrowseResult>({
@@ -381,7 +377,7 @@ function registerIpcHandlers(): void {
           has_more: false,
         };
       }
-      const fallbackUrl = DEFAULT_SITES.find((s) => s.key === site)?.defaultUrl || 'https://jable.tv/';
+      const fallbackUrl = siteRegistry.getDefaultUrl(site) || 'https://jable.tv/';
       const res = await runWithCfRetry(fallbackUrl, () =>
         supervisor!.getWsClient().sendCommand<SearchResult>({
           cmd: 'search',
@@ -402,7 +398,7 @@ function registerIpcHandlers(): void {
     (_event, args?: { limit?: number; offset?: number }): BookmarkSummary[] => {
       return listBookmarks(args?.limit ?? 500, args?.offset ?? 0).map((b) => ({
         ...b,
-        thumbnail: buildThumbUrl(b.thumbnail, siteKeyFromName(b.site_name)),
+        thumbnail: buildThumbUrl(b.thumbnail, siteRegistry.siteKeyFromName(b.site_name)),
       }));
     }
   );
@@ -420,7 +416,7 @@ function registerIpcHandlers(): void {
     (_event, args: { query: string; limit?: number }): BookmarkSummary[] => {
       return searchBookmarks(args.query || '', args.limit ?? 200).map((b) => ({
         ...b,
-        thumbnail: buildThumbUrl(b.thumbnail, siteKeyFromName(b.site_name)),
+        thumbnail: buildThumbUrl(b.thumbnail, siteRegistry.siteKeyFromName(b.site_name)),
       }));
     }
   );
@@ -428,7 +424,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('history:list', (_event, args?: { limit?: number }): HistoryEntry[] => {
     return listHistory(args?.limit ?? 200).map((h) => ({
       ...h,
-      thumbnail: buildThumbUrl(h.thumbnail, siteKeyFromName(h.site_name)),
+      thumbnail: buildThumbUrl(h.thumbnail, siteRegistry.siteKeyFromName(h.site_name)),
     }));
   });
 
@@ -640,6 +636,11 @@ app.whenReady().then(() => {
   });
   registerThumbProtocol(thumbManager);
   registerEromeIpcHandlers({
+    ipcMain,
+    getSupervisor: () => supervisor,
+    runWithCfRetry,
+  });
+  registerCoomerIpcHandlers({
     ipcMain,
     getSupervisor: () => supervisor,
     runWithCfRetry,

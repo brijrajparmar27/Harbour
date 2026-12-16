@@ -10,7 +10,7 @@ import m3u8
 from aiohttp import web
 
 from cpu_pool import run_cpu, strip_fake_header_mv, strip_png_wrapper
-from http_pools import DEFAULT_USER_AGENT, interactive_pool, referer_for_site, runtime_config
+from http_pools import DEFAULT_USER_AGENT, host_limiter, interactive_pool, referer_for_site, runtime_config
 from qos import bulk_qos
 from sites.crawler_utils import select_m3u8_variant, site_key_from_url
 
@@ -626,40 +626,45 @@ class PreviewProxyManager:
         upstream = None
         try:
             async with bulk_qos.preview_fetch():
-                upstream = await interactive_pool.get(
-                    session.direct_url,
-                    headers=hdrs,
-                    cookies=cookies,
-                    timeout=20.0,
-                    stream=True,
-                )
-                status = getattr(upstream, "status_code", 502)
-                if status >= 400:
-                    return web.Response(status=status, text=f"Upstream HTTP {status}", headers=CORS_HEADERS)
+                async with host_limiter.acquire(session.direct_url, site_key=session.site_key):
+                    upstream = await interactive_pool.get(
+                        session.direct_url,
+                        headers=hdrs,
+                        cookies=cookies,
+                        timeout=20.0,
+                        stream=True,
+                    )
+                    status = getattr(upstream, "status_code", 502)
+                    if status in (429, 503):
+                        host_limiter.record_throttle(session.direct_url, status, site_key=session.site_key)
+                        return web.Response(status=status, text=f"Upstream HTTP {status}", headers=CORS_HEADERS)
+                    if status >= 400:
+                        return web.Response(status=status, text=f"Upstream HTTP {status}", headers=CORS_HEADERS)
 
-                resp_headers: Dict[str, str] = {
-                    **CORS_HEADERS,
-                    "Content-Type": upstream.headers.get("content-type", "video/mp4"),
-                    "Accept-Ranges": upstream.headers.get("accept-ranges", "bytes"),
-                    "Cache-Control": "no-store",
-                }
-                for h_key, h_out in (("content-range", "Content-Range"), ("content-length", "Content-Length")):
-                    val = upstream.headers.get(h_key)
-                    if val:
-                        resp_headers[h_out] = val
+                    resp_headers: Dict[str, str] = {
+                        **CORS_HEADERS,
+                        "Content-Type": upstream.headers.get("content-type", "video/mp4"),
+                        "Accept-Ranges": upstream.headers.get("accept-ranges", "bytes"),
+                        "Cache-Control": "no-store",
+                    }
+                    for h_key, h_out in (("content-range", "Content-Range"), ("content-length", "Content-Length")):
+                        val = upstream.headers.get(h_key)
+                        if val:
+                            resp_headers[h_out] = val
 
-                resp = web.StreamResponse(status=status, headers=resp_headers)
-                await resp.prepare(request)
-                async for chunk in upstream.aiter_content(chunk_size=32768):
-                    if session.closed:
-                        break
-                    if not chunk:
-                        continue
-                    self._reset_ttl(session)
-                    await resp.write(chunk)
-                if not session.closed:
-                    await resp.write_eof()
-                return resp
+                    resp = web.StreamResponse(status=status, headers=resp_headers)
+                    await resp.prepare(request)
+                    async for chunk in upstream.aiter_content(chunk_size=32768):
+                        if session.closed:
+                            break
+                        if not chunk:
+                            continue
+                        self._reset_ttl(session)
+                        await resp.write(chunk)
+                    if not session.closed:
+                        await resp.write_eof()
+                    host_limiter.record_success(session.direct_url, site_key=session.site_key)
+                    return resp
         except (asyncio.CancelledError, ConnectionResetError):
             raise
         except Exception as exc:
