@@ -25,7 +25,7 @@ import type {
   SiteProbeResult,
   VideoCard,
 } from '../shared/ipc';
-import type { SurferApi } from '../preload/index';
+import type { HarborApi } from '../preload/index';
 import { PreviewModal } from './components/PreviewModal';
 import { SplashScreen } from './components/SplashScreen';
 import { VideoGrid } from './components/VideoGrid';
@@ -38,7 +38,7 @@ import { useTelemetryStore } from './stores/telemetry-store';
 
 declare global {
   interface Window {
-    api: SurferApi;
+    api: HarborApi;
   }
 }
 
@@ -104,7 +104,7 @@ export function App(): React.ReactElement {
   const [tab, setTab] = useState<NavTab>('browse');
   const [sidebarHovered, setSidebarHovered] = useState(false);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    const saved = localStorage.getItem('surfer-theme');
+    const saved = localStorage.getItem('harbor-theme') ?? localStorage.getItem('surfer-theme');
     return saved === 'light' ? 'light' : 'dark';
   });
   const [sidecar, setSidecar] = useState<SidecarStatus | null>(null);
@@ -116,7 +116,7 @@ export function App(): React.ReactElement {
     } else {
       root.classList.remove('dark');
     }
-    localStorage.setItem('surfer-theme', theme);
+    localStorage.setItem('harbor-theme', theme);
   }, [theme]);
 
   const [site, setSite] = useState('all');
@@ -579,7 +579,7 @@ export function App(): React.ReactElement {
   );
 
   const tabTitles: Record<NavTab, { title: string; subtitle: string }> = {
-    browse: { title: 'Surfer', subtitle: 'Discover & stream across platforms' },
+    browse: { title: 'Harbor', subtitle: 'Discover & stream across platforms' },
     erome: { title: 'Erome', subtitle: 'Albums & media collections' },
     bookmarks: { title: 'Bookmarks', subtitle: 'Saved library' },
     history: { title: 'History', subtitle: 'Recently watched' },

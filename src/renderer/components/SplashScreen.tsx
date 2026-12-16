@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Compass, RefreshCw, ShieldAlert, XCircle } from 'lucide-react';
+import { CheckCircle2, RefreshCw, ShieldAlert, XCircle } from 'lucide-react';
 import type { SidecarStatus, SiteInfo, SiteProbeResult } from '../../shared/ipc';
+import harborLogoWhite from '../assets/harbor-logo-white.png';
 import { WindowsBootSpinner } from './WindowsBootSpinner';
 
 interface SplashScreenProps {
@@ -83,19 +84,26 @@ export function SplashScreen({
           <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
             <div
               style={{
-                width: 44,
-                height: 44,
+                width: 46,
+                height: 46,
                 borderRadius: 14,
-                background: 'var(--accent-cobalt)',
-                color: '#ffffff',
+                background: 'linear-gradient(180deg, #2b52eb 0%, #1734b0 100%)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
                 flexShrink: 0,
-                boxShadow: '0 8px 20px rgba(63, 91, 221, 0.3)',
+                boxShadow: '0 8px 20px rgba(34, 71, 224, 0.35)',
               }}
             >
-              <Compass size={22} />
+              <img
+                src={harborLogoWhite}
+                alt="Harbor"
+                style={{
+                  width: 30,
+                  height: 30,
+                  objectFit: 'contain',
+                }}
+              />
             </div>
             <div>
               <h1
@@ -107,7 +115,7 @@ export function SplashScreen({
                   color: 'var(--text-primary)',
                 }}
               >
-                Surfer
+                Harbor
               </h1>
               <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 2 }}>
                 {sidecarFailed

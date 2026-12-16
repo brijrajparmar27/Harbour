@@ -166,4 +166,4 @@ const api = {
 
 contextBridge.exposeInMainWorld('api', api);
 
-export type SurferApi = typeof api;
+export type HarborApi = typeof api;

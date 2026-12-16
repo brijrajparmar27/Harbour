@@ -1,4 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, protocol, shell } from 'electron';
+import fs from 'fs';
 import path from 'path';
 import type {
   AppSettings,
@@ -121,15 +122,24 @@ async function runWithCfRetry<T>(
   }
 }
 
+function resolveAppIconPath(): string | undefined {
+  const candidates = app.isPackaged
+    ? [path.join(process.resourcesPath, 'icon.png')]
+    : [path.join(app.getAppPath(), 'resources', 'icon.png')];
+  return candidates.find((p) => fs.existsSync(p));
+}
+
 function createMainWindow(whenReadyMs: number): BrowserWindow {
   const isMac = process.platform === 'darwin';
+  const iconPath = resolveAppIconPath();
   const win = new BrowserWindow({
     width: 1320,
     height: 860,
     minWidth: 960,
     minHeight: 620,
     show: false,
-    title: 'Surfer',
+    title: 'Harbor',
+    ...(iconPath ? { icon: iconPath } : {}),
     ...(isMac
       ? {
           titleBarStyle: 'hiddenInset' as const,
@@ -513,7 +523,7 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('legacy:import', async (): Promise<LegacyImportResult> => {
-    const defaultDestDir = path.join(app.getPath('downloads'), 'Surfer');
+    const defaultDestDir = path.join(app.getPath('downloads'), 'Harbor');
     const result = runLegacyMigration({ defaultDestDir, force: true });
     if (supervisor?.getWsClient().isConnected()) {
       await supervisor.replaySyncConfig();
@@ -594,12 +604,18 @@ function registerIpcHandlers(): void {
   });
 }
 
+app.setName('Harbor');
+
 app.whenReady().then(() => {
   const whenReadyMs = Date.now();
+  const iconPath = resolveAppIconPath();
+  if (process.platform === 'darwin' && iconPath && app.dock) {
+    app.dock.setIcon(iconPath);
+  }
 
   const dbStart = Date.now();
   initDatabase(app.getPath('userData'));
-  const defaultDestDir = path.join(app.getPath('downloads'), 'Surfer');
+  const defaultDestDir = path.join(app.getPath('downloads'), 'Harbor');
   try {
     const migRes = runLegacyMigration({ defaultDestDir });
     if (migRes.migrated) {

@@ -1,5 +1,5 @@
-appId: com.fetchjav.surfer
-productName: Surfer
+appId: com.harbor.app
+productName: Harbor
 directories:
   buildResources: resources
   output: dist
@@ -16,7 +16,11 @@ extraResources:
       - '**/*'
   - from: resources/hanimetv_vendor.js
     to: hanimetv_vendor.js
+  - from: resources/icon.png
+    to: icon.png
 mac:
+  icon: resources/icon.icns
   category: public.app-category.utilities
 win:
+  icon: resources/icon.ico
   target: nsis
