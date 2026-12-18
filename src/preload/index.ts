@@ -50,6 +50,10 @@ const api = {
 
   getInitialState: (): Promise<InitialStatePayload> =>
     ipcRenderer.invoke('app:getInitialState'),
+  dismissStarPrompt: (starred?: boolean): Promise<void> =>
+    ipcRenderer.invoke('app:dismissStarPrompt', starred),
+  openExternalUrl: (targetUrl: string): Promise<boolean> =>
+    ipcRenderer.invoke('app:openExternalUrl', targetUrl),
   getSidecarStatus: (): Promise<SidecarStatus> =>
     ipcRenderer.invoke('sidecar:getStatus'),
   pingSidecar: (): Promise<unknown> => ipcRenderer.invoke('sidecar:ping'),

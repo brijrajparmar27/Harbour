@@ -14,6 +14,7 @@ import type {
   DownloadEnqueueItem,
   DownloadSummary,
   SidecarStatus,
+  SiteInfo,
   SiteProbeResult,
   VideoCard,
 } from '../shared/ipc';
@@ -25,7 +26,9 @@ import {
   type VideoCategoryTab,
 } from './components/CategoryBrowseView';
 import { HomeView } from './components/HomeView';
+import type { CfBatchProgress } from './components/PlatformAvailabilityCard';
 import { SplashScreen } from './components/SplashScreen';
+import { StarRepoModal } from './components/StarRepoModal';
 import { TitleBar } from './components/ui/TitleBar';
 import { CoomerPage } from './pages/CoomerPage';
 import { DownloadsPage } from './pages/DownloadsPage';
@@ -102,7 +105,7 @@ const VIDEO_CATEGORY_LABELS: Record<VideoCategoryTab, string> = {
 
 export function App(): React.ReactElement {
   const queryClient = useQueryClient();
-  const [tab, setTab] = useState<NavTab>('jav');
+  const [tab, setTab] = useState<NavTab>('home');
   const [sidebarHovered, setSidebarHovered] = useState(false);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     const saved =
@@ -138,16 +141,26 @@ export function App(): React.ReactElement {
   const [homeResetNonce, setHomeResetNonce] = useState(0);
 
   const [showSplash, setShowSplash] = useState(true);
+  const [showStarPrompt, setShowStarPrompt] = useState(false);
   const [probeResults, setProbeResults] = useState<Record<string, SiteProbeResult>>({});
-  const [probingSites, setProbingSites] = useState(false);
   const [verifyingSite, setVerifyingSite] = useState<string | null>(null);
-  const [probeRunId, setProbeRunId] = useState(0);
-  const lastAutoDismissRunRef = useRef(-1);
+  const [cfBatchState, setCfBatchState] = useState<{
+    category: VideoCategoryTab;
+    progress: CfBatchProgress;
+  } | null>(null);
+  const [cfBannerDismissedTabs, setCfBannerDismissedTabs] = useState<
+    Partial<Record<VideoCategoryTab, boolean>>
+  >({});
+  const siteProbeRunRef = useRef<Record<string, number>>({});
+  const probedOnReadyRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     void window.api.getInitialState().then((data) => {
       setSidecar(data.sidecarStatus);
       setDownloads(data.downloads);
+      if (data.shouldShowStarPrompt) {
+        setShowStarPrompt(true);
+      }
     });
     const unsubStatus = window.api.onSidecarStatus((status) => {
       setSidecar(status);
@@ -210,70 +223,59 @@ export function App(): React.ReactElement {
     [allSites, disabledSitesSet]
   );
 
-  // Run parallel platform availability probes as soon as the sidecar is ready.
-  useEffect(() => {
-    if (!sidecarReady) return;
-    if (enabledVideoSites.length === 0) {
-      setProbingSites(false);
-      return;
-    }
-    let cancelled = false;
-    setProbingSites(true);
-    setProbeResults((prev) => {
-      const next: Record<string, SiteProbeResult> = {};
-      for (const s of enabledVideoSites) {
-        next[s.key] = {
-          site: s.key,
-          name: s.name,
-          available: prev[s.key]?.available ?? true,
-          status: 'checking',
-        };
-      }
-      return next;
-    });
-
-    void Promise.allSettled(
-      enabledVideoSites.map(async (s) => {
-        const res = await window.api.probeSite(s.key);
-        if (cancelled) return;
-        setProbeResults((prev) => ({ ...prev, [s.key]: res }));
-        if (res.available && res.browseResult) {
-          queryClient.setQueryData(['browse', s.key, '', 1], res.browseResult);
+  const probeSiteList = useCallback(
+    (sitesToProbe: SiteInfo[], options?: { clearBrowseCache?: boolean }) => {
+      if (sitesToProbe.length === 0) return;
+      const runIds: Record<string, number> = {};
+      for (const s of sitesToProbe) {
+        const nextRunId = (siteProbeRunRef.current[s.key] ?? 0) + 1;
+        siteProbeRunRef.current[s.key] = nextRunId;
+        runIds[s.key] = nextRunId;
+        if (options?.clearBrowseCache) {
+          queryClient.removeQueries({ queryKey: ['browse', s.key] });
         }
-      })
-    ).finally(() => {
-      if (!cancelled) {
-        setProbingSites(false);
       }
-    });
 
-    return () => {
-      cancelled = true;
-    };
-  }, [sidecarReady, enabledVideoSites, probeRunId, queryClient]);
-
-  // Auto-dismiss splash shortly after all platform checks finish.
-  useEffect(() => {
-    if (!showSplash || !sidecarReady || probingSites || verifyingSite) {
-      return;
-    }
-    if (lastAutoDismissRunRef.current === probeRunId) {
-      return;
-    }
-    const allChecked =
-      enabledVideoSites.length === 0 ||
-      enabledVideoSites.every((s) => {
-        const r = probeResults[s.key];
-        return r && r.status !== 'checking';
+      setProbeResults((prev) => {
+        const next = { ...prev };
+        for (const s of sitesToProbe) {
+          next[s.key] = {
+            site: s.key,
+            name: s.name,
+            available: false,
+            status: 'checking',
+          };
+        }
+        return next;
       });
-    if (!allChecked) return;
 
-    const timer = window.setTimeout(() => {
-      lastAutoDismissRunRef.current = probeRunId;
-      setShowSplash(false);
-    }, 550);
-    return () => window.clearTimeout(timer);
-  }, [showSplash, sidecarReady, probingSites, verifyingSite, enabledVideoSites, probeResults, probeRunId]);
+      void Promise.allSettled(
+        sitesToProbe.map(async (s) => {
+          const res = await window.api.probeSite(s.key);
+          if (siteProbeRunRef.current[s.key] !== runIds[s.key]) return;
+          setProbeResults((prev) => ({ ...prev, [s.key]: res }));
+          if (res.available && res.browseResult) {
+            queryClient.setQueryData(['browse', s.key, '', 1], res.browseResult);
+          }
+        })
+      );
+    },
+    [queryClient]
+  );
+
+  // Run parallel platform availability probes in the background as soon as the sidecar is ready.
+  useEffect(() => {
+    if (!sidecarReady) {
+      probedOnReadyRef.current.clear();
+      return;
+    }
+    const unprobed = enabledVideoSites.filter((s) => !probedOnReadyRef.current.has(s.key));
+    if (unprobed.length === 0) return;
+    for (const s of unprobed) {
+      probedOnReadyRef.current.add(s.key);
+    }
+    probeSiteList(unprobed);
+  }, [sidecarReady, enabledVideoSites, probeSiteList]);
 
   // Keep active album switcher valid if the selected album site is disabled in Settings.
   useEffect(() => {
@@ -310,6 +312,61 @@ export function App(): React.ReactElement {
       }
     },
     [queryClient]
+  );
+
+  const handleVerifyCategoryCf = useCallback(
+    async (category: VideoCategoryTab, siteKeys: string[]) => {
+      if (siteKeys.length === 0) return;
+      const MAX_ATTEMPTS = 3;
+
+      for (let idx = 0; idx < siteKeys.length; idx += 1) {
+        const siteKey = siteKeys[idx];
+        const siteName = allSites.find((s) => s.key === siteKey)?.name ?? siteKey;
+        setVerifyingSite(siteKey);
+
+        for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+          setCfBatchState({
+            category,
+            progress: {
+              siteKey,
+              siteName,
+              index: idx + 1,
+              total: siteKeys.length,
+              attempt,
+              maxAttempts: MAX_ATTEMPTS,
+            },
+          });
+
+          try {
+            const browseRes = await window.api.fetchBrowse({
+              site: siteKey,
+              url: '',
+              page: 1,
+              forceRefresh: true,
+            });
+            const recheck = await window.api.probeSite(siteKey);
+            setProbeResults((prev) => ({ ...prev, [siteKey]: recheck }));
+            if (recheck.available) {
+              const resultToCache = recheck.browseResult ?? browseRes;
+              if (resultToCache) {
+                queryClient.setQueryData(['browse', siteKey, '', 1], resultToCache);
+              }
+              break;
+            }
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (/closed by user/i.test(msg)) {
+              break;
+            }
+          }
+        }
+      }
+
+      setVerifyingSite(null);
+      setCfBatchState(null);
+      setCfBannerDismissedTabs((prev) => ({ ...prev, [category]: true }));
+    },
+    [allSites, queryClient]
   );
 
   const bookmarkedUrlsQuery = useQuery({
@@ -438,11 +495,16 @@ export function App(): React.ReactElement {
     []
   );
 
-  const handleCheckAvailability = useCallback(() => {
-    lastAutoDismissRunRef.current = -1;
-    setShowSplash(true);
-    setProbeRunId((n) => n + 1);
-  }, []);
+  const handleCheckTabAvailability = useCallback(
+    (category: VideoCategoryTab) => {
+      const tabSites = enabledVideoSites.filter(
+        (s) => (s.category ?? 'classic') === category
+      );
+      setCfBannerDismissedTabs((prev) => ({ ...prev, [category]: false }));
+      probeSiteList(tabSites, { clearBrowseCache: true });
+    },
+    [enabledVideoSites, probeSiteList]
+  );
 
   const handleSidebarNav = (id: NavTab) => {
     setPreviewVideo(null);
@@ -697,11 +759,14 @@ export function App(): React.ReactElement {
                     (s) => (s.kind ?? 'video') === 'video' && (s.category ?? 'classic') === tab
                   ).length
                 }
+                sidecar={sidecar}
                 probeResults={probeResults}
                 verifyingSite={verifyingSite}
+                cfBatchProgress={cfBatchState?.category === tab ? cfBatchState.progress : null}
+                cfBannerDismissed={Boolean(cfBannerDismissedTabs[tab])}
                 onVerifyCf={(sKey) => void handleVerifyCfSite(sKey)}
+                onVerifyAllCf={(sKeys) => void handleVerifyCategoryCf(tab, sKeys)}
                 sidecarReady={sidecarReady}
-                showSplash={showSplash}
                 isActive={!previewVideo}
                 state={tabStates[tab]}
                 onStateChange={handleCategoryStateChange}
@@ -711,7 +776,7 @@ export function App(): React.ReactElement {
                 onOpenVideo={(item) => void handleOpenVideo(item)}
                 onDownloadVideo={(item) => void handleDownloadVideo(item)}
                 onCancelDownload={(d) => void handleCancelDownload(d)}
-                onCheckAvailability={handleCheckAvailability}
+                onCheckAvailability={() => handleCheckTabAvailability(tab)}
                 onOpenSettings={() => handleSidebarNav('settings')}
               />
             </div>
@@ -873,20 +938,9 @@ export function App(): React.ReactElement {
         </main>
       </div>
 
-      {showSplash && (
-        <SplashScreen
-          sites={enabledVideoSites}
-          sidecar={sidecar}
-          results={probeResults}
-          checking={probingSites}
-          verifyingSite={verifyingSite}
-          onVerifyCf={(sKey) => void handleVerifyCfSite(sKey)}
-          onRetryAll={handleCheckAvailability}
-          onContinue={() => {
-            lastAutoDismissRunRef.current = probeRunId;
-            setShowSplash(false);
-          }}
-        />
+      {showSplash && <SplashScreen onFinish={() => setShowSplash(false)} />}
+      {!showSplash && showStarPrompt && (
+        <StarRepoModal onClose={() => setShowStarPrompt(false)} />
       )}
     </div>
   );

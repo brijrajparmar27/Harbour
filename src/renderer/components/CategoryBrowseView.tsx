@@ -13,10 +13,17 @@ import type {
   BrowseResult,
   DownloadSummary,
   SearchResult,
+  SidecarStatus,
   SiteInfo,
   SiteProbeResult,
   VideoCard,
 } from '../../shared/ipc';
+import {
+  TabAvailabilityCenterCard,
+  TabCloudflareBanner,
+  TabPendingSitesBanner,
+  type CfBatchProgress,
+} from './PlatformAvailabilityCard';
 import { Select } from './ui/Select';
 import { VideoGrid } from './VideoGrid';
 
@@ -60,11 +67,14 @@ interface CategoryBrowseViewProps {
   categoryLabel: string;
   sites: SiteInfo[];
   totalCategorySites: number;
+  sidecar: SidecarStatus | null;
   probeResults: Record<string, SiteProbeResult>;
   verifyingSite: string | null;
+  cfBatchProgress: CfBatchProgress | null;
+  cfBannerDismissed: boolean;
   onVerifyCf: (siteKey: string) => void;
+  onVerifyAllCf: (siteKeys: string[]) => void;
   sidecarReady: boolean;
-  showSplash: boolean;
   isActive: boolean;
   state: CategoryTabState;
   onStateChange: (
@@ -86,11 +96,14 @@ export function CategoryBrowseView({
   categoryLabel,
   sites,
   totalCategorySites,
+  sidecar,
   probeResults,
   verifyingSite,
+  cfBatchProgress,
+  cfBannerDismissed,
   onVerifyCf,
+  onVerifyAllCf,
   sidecarReady,
-  showSplash,
   isActive,
   state,
   onStateChange,
@@ -128,14 +141,44 @@ export function CategoryBrowseView({
     return () => window.clearTimeout(timer);
   }, [searchInput, debouncedSearch, updateState]);
 
-  const availableSites = useMemo(
+  const sidecarFailed = sidecar?.state === 'failed' || sidecar?.state === 'crashed';
+
+  const pendingProbeSites = useMemo(
     () =>
       sites.filter((s) => {
+        if (sidecarFailed) return false;
         const probe = probeResults[s.key];
-        return !probe || probe.status === 'checking' || probe.available;
+        return !sidecarReady || !probe || probe.status === 'checking';
       }),
+    [sites, probeResults, sidecarReady, sidecarFailed]
+  );
+
+  const availableSites = useMemo(
+    () => sites.filter((s) => Boolean(probeResults[s.key]?.available)),
     [sites, probeResults]
   );
+
+  const cfRequiredSites = useMemo(
+    () => sites.filter((s) => probeResults[s.key]?.status === 'cf_required'),
+    [sites, probeResults]
+  );
+
+  const showCenterAvailabilityCard =
+    sites.length > 0 &&
+    site === 'all' &&
+    !isSearching &&
+    availableSites.length === 0 &&
+    (pendingProbeSites.length > 0 || sidecarFailed);
+
+  const showPendingBanner =
+    !showCenterAvailabilityCard && sites.length > 0 && pendingProbeSites.length > 0;
+
+  const showCloudflareBanner =
+    !showCenterAvailabilityCard &&
+    pendingProbeSites.length === 0 &&
+    site === 'all' &&
+    cfRequiredSites.length > 0 &&
+    (!cfBannerDismissed || cfBatchProgress !== null);
 
   // Fall back automatically if the selected site is disabled in Settings or fails probe.
   useEffect(() => {
@@ -225,7 +268,6 @@ export function CategoryBrowseView({
       enabled:
         isActive &&
         !isSearching &&
-        !showSplash &&
         verifyingSite !== siteKey &&
         (sidecarReady || Boolean(siteKey)),
     })),
@@ -242,7 +284,7 @@ export function CategoryBrowseView({
       queryKey: ['search', siteKey, debouncedSearch, page] as const,
       queryFn: (): Promise<SearchResult> =>
         window.api.searchVideos({ site: siteKey, query: debouncedSearch, page }),
-      enabled: isActive && isSearching && !showSplash && sidecarReady && verifyingSite !== siteKey,
+      enabled: isActive && isSearching && sidecarReady && verifyingSite !== siteKey,
     })),
   });
 
@@ -313,14 +355,29 @@ export function CategoryBrowseView({
   ]);
 
   useEffect(() => {
-    if (showSplash || !isActive || isSearching || !sidecarReady || !hasMore || isInitialLoading) {
+    if (
+      showCenterAvailabilityCard ||
+      !isActive ||
+      isSearching ||
+      !sidecarReady ||
+      !hasMore ||
+      isInitialLoading
+    ) {
       return;
     }
     const timer = window.setTimeout(() => {
       prefetchNextPage();
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [showSplash, isActive, isSearching, sidecarReady, hasMore, isInitialLoading, prefetchNextPage]);
+  }, [
+    showCenterAvailabilityCard,
+    isActive,
+    isSearching,
+    sidecarReady,
+    hasMore,
+    isInitialLoading,
+    prefetchNextPage,
+  ]);
 
   if (sites.length === 0) {
     return (
@@ -572,7 +629,30 @@ export function CategoryBrowseView({
         </div>
       )}
 
-      {allQueriesErrored ? (
+      {showPendingBanner && (
+        <TabPendingSitesBanner pendingSites={pendingProbeSites} totalSites={sites.length} />
+      )}
+
+      {showCloudflareBanner && (
+        <TabCloudflareBanner
+          cfSites={cfRequiredSites}
+          batchProgress={cfBatchProgress}
+          verifyingAny={Boolean(verifyingSite)}
+          onVerifyAll={() => onVerifyAllCf(cfRequiredSites.map((s) => s.key))}
+        />
+      )}
+
+      {showCenterAvailabilityCard ? (
+        <TabAvailabilityCenterCard
+          categoryLabel={categoryLabel}
+          sites={sites}
+          sidecar={sidecar}
+          results={probeResults}
+          verifyingSite={verifyingSite}
+          onVerifyCf={onVerifyCf}
+          onRetryTab={onCheckAvailability}
+        />
+      ) : allQueriesErrored ? (
         <div
           className="pill-base pill-error"
           style={{ alignSelf: 'flex-start', padding: '8px 14px', fontSize: 13 }}

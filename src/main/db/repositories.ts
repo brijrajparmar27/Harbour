@@ -289,6 +289,39 @@ export function upsertSiteSession(session: SiteSession): void {
   );
 }
 
+export function recordAppOpen(): { openCount: number; shouldShowStarPrompt: boolean } {
+  const db = getDatabase();
+  const countRow = db
+    .prepare(`SELECT value FROM settings WHERE key = 'app_open_count'`)
+    .get() as { value: string } | undefined;
+  const starredRow = db
+    .prepare(`SELECT value FROM settings WHERE key = 'star_prompt_starred'`)
+    .get() as { value: string } | undefined;
+
+  const prevCount = Number.parseInt(countRow?.value ?? '0', 10);
+  const openCount = Number.isFinite(prevCount) && prevCount >= 0 ? prevCount + 1 : 1;
+  const starred = starredRow?.value === '1';
+
+  db.prepare(
+    `INSERT INTO settings (key, value) VALUES ('app_open_count', ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+  ).run(String(openCount));
+
+  return {
+    openCount,
+    shouldShowStarPrompt: !starred && openCount > 0 && openCount % 3 === 0,
+  };
+}
+
+export function markStarPromptDismissed(starred = false): void {
+  if (!starred) return;
+  const db = getDatabase();
+  db.prepare(
+    `INSERT INTO settings (key, value) VALUES ('star_prompt_starred', '1')
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+  ).run();
+}
+
 // ---------------------------------------------------------------------------
 // Settings & Downloads (SSOT)
 // ---------------------------------------------------------------------------

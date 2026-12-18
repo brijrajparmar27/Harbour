@@ -26,6 +26,8 @@ import {
   listBookmarkedUrls,
   listBookmarks,
   listHistory,
+  markStarPromptDismissed,
+  recordAppOpen,
   recordHistory,
   searchBookmarks,
   setBrowseCache,
@@ -57,6 +59,14 @@ let thumbManager: ThumbCacheManager | null = null;
 let hanimeWorker: HanimeTvWorkerHost | null = null;
 let queueManager: QueueManager | null = null;
 let dbOpenMs = 0;
+let currentOpenCount = 0;
+let showStarPromptThisLaunch = false;
+
+function recordWindowOpenState(): void {
+  const res = recordAppOpen();
+  currentOpenCount = res.openCount;
+  showStarPromptThisLaunch = res.shouldShowStarPrompt;
+}
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -212,7 +222,27 @@ function registerIpcHandlers(): void {
       bootTimings: {
         dbOpenMs,
       },
+      appOpenCount: currentOpenCount,
+      shouldShowStarPrompt: showStarPromptThisLaunch,
     };
+  });
+
+  ipcMain.handle('app:dismissStarPrompt', (_event, starred?: boolean): void => {
+    showStarPromptThisLaunch = false;
+    markStarPromptDismissed(Boolean(starred));
+  });
+
+  ipcMain.handle('app:openExternalUrl', async (_event, targetUrl: string): Promise<boolean> => {
+    try {
+      const parsed = new URL(targetUrl);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        return false;
+      }
+      await shell.openExternal(parsed.toString());
+      return true;
+    } catch {
+      return false;
+    }
   });
 
   ipcMain.handle('sidecar:getStatus', (): SidecarStatus => {
@@ -672,6 +702,7 @@ app.whenReady().then(() => {
   });
 
   registerIpcHandlers();
+  recordWindowOpenState();
   mainWindow = createMainWindow(whenReadyMs);
 
   // Spawn Python sidecar asynchronously so it never blocks first paint.
@@ -679,6 +710,7 @@ app.whenReady().then(() => {
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
+      recordWindowOpenState();
       mainWindow = createMainWindow(Date.now());
     }
   });

@@ -320,6 +320,8 @@ export interface InitialStatePayload {
   bootTimings: {
     dbOpenMs: number;
   };
+  appOpenCount: number;
+  shouldShowStarPrompt: boolean;
 }
 
 export type SidecarState = 'stopped' | 'starting' | 'ready' | 'crashed' | 'failed';

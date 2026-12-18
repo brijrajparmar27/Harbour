@@ -240,7 +240,7 @@ export function HomeView({
               ? 'No bookmarks saved yet.'
               : filter === 'watched'
                 ? 'No watch history yet.'
-                : 'No bookmarks or watch history yet.'
+                : 'Pick your poison.'
         }
       />
     </div>
