@@ -169,6 +169,36 @@ class InteractivePool:
             kwargs["http_version"] = http_version
         return await session.get(url, **kwargs)
 
+    async def post(
+        self,
+        url: str,
+        *,
+        data: Optional[Any] = None,
+        json: Optional[Any] = None,
+        headers: Optional[Dict[str, str]] = None,
+        cookies: Optional[Dict[str, str]] = None,
+        timeout: float = 5.0,
+        allow_redirects: bool = True,
+        http_version: Optional[Any] = None,
+    ) -> Any:
+        session = await self._ensure_session()
+        kwargs: Dict[str, Any] = {
+            "timeout": timeout,
+            "allow_redirects": allow_redirects,
+            **runtime_config.get_proxy_kwargs(),
+        }
+        if data is not None:
+            kwargs["data"] = data
+        if json is not None:
+            kwargs["json"] = json
+        if headers:
+            kwargs["headers"] = headers
+        if cookies:
+            kwargs["cookies"] = cookies
+        if http_version is not None:
+            kwargs["http_version"] = http_version
+        return await session.post(url, **kwargs)
+
     async def close(self) -> None:
         await self.reset()
 

@@ -120,8 +120,8 @@ def extract_wpscript_videos(
     return videos
 
 
-def extract_videojs_or_jsonld_mp4(html_text: str, base_url: str = "") -> Optional[str]:
-    """Extract a direct `.mp4` URL from `<video>/<source>`, JSON-LD `contentUrl`, or inline `<script>`."""
+def extract_videojs_or_jsonld_mp4(html_text: str, base_url: str = "", _depth: int = 0) -> Optional[str]:
+    """Extract a direct `.mp4` URL from `<video>/<source>`, JSON-LD `contentUrl`, inline `<script>`, or `<iframe srcdoc>`."""
     if not html_text:
         return None
     soup = BeautifulSoup(html_text, "lxml")
@@ -166,5 +166,13 @@ def extract_videojs_or_jsonld_mp4(html_text: str, base_url: str = "") -> Optiona
         m = _MP4_URL_RE.search(normalized)
         if m:
             return m.group(0)
+
+    if _depth < 2:
+        for iframe in soup.select("iframe[srcdoc]"):
+            srcdoc = iframe.get("srcdoc") or ""
+            if srcdoc.strip():
+                found = extract_videojs_or_jsonld_mp4(srcdoc, base_url=base_url, _depth=_depth + 1)
+                if found:
+                    return found
 
     return None

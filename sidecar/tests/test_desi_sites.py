@@ -481,6 +481,50 @@ async def test_resolve_fsiblog_lulustream_fallback_cf_and_dead_hosts(monkeypatch
     with pytest.raises(ValueError, match="Embed host unavailable or unsupported"):
         await url_handlers.resolve_stream("https://fsiblog.post.in/frdl-post/")
 
+    # 4. streamfile.net XVS lazy-loaded player via POST /dl op=play
+    async def fake_fetch_streamfile(url, site_key, validate, **kwargs):
+        html_body = make_fsiblog_post("https://streamfile.net/e/b2wi0yy9tjov.html")
+        resp = SimpleNamespace(status_code=200, content=html_body.encode(), text=html_body, url=url)
+        return resp, "fsiblog.post.in", "ok"
+
+    async def fake_pool_get_streamfile(target, **kwargs):
+        embed_html = "<div id='vplayer' class='xvs-ph'></div><script>var code = 'b2wi0yy9tjov', embed = '1';</script>"
+        return SimpleNamespace(status_code=200, text=embed_html, content=embed_html.encode(), headers={})
+
+    async def fake_pool_post_streamfile(target, **kwargs):
+        assert target == "https://streamfile.net/dl"
+        assert kwargs["data"]["op"] == "play"
+        assert kwargs["data"]["file_code"] == "b2wi0yy9tjov"
+        payload = {
+            "status": "ok",
+            "html": '<template id="plyrsrc"><source src="https://fs3.streamfiles.site/hls2/master.m3u8?t=abc" type="application/x-mpegURL"></template>',
+            "js": "",
+        }
+        return SimpleNamespace(status_code=200, json=lambda: payload, headers={})
+
+    monkeypatch.setattr(url_handlers, "fetch_with_mirrors", AsyncMock(side_effect=fake_fetch_streamfile))
+    monkeypatch.setattr(url_handlers.interactive_pool, "get", AsyncMock(side_effect=fake_pool_get_streamfile))
+    monkeypatch.setattr(url_handlers.interactive_pool, "post", AsyncMock(side_effect=fake_pool_post_streamfile))
+
+    sf_res = await url_handlers.resolve_stream("https://fsiblog.post.in/streamfile-post/")
+    assert sf_res["site_key"] == "fsiblog"
+    assert sf_res["m3u8_url"] == "https://fs3.streamfiles.site/hls2/master.m3u8?t=abc"
+    assert sf_res["direct_url"] is None
+    assert sf_res["headers"] == {"Referer": "https://streamfile.net/", "Origin": "https://streamfile.net"}
+
+
+def test_masahub_srcdoc_iframe_mp4_extraction() -> None:
+    from sites.wpscript_utils import extract_videojs_or_jsonld_mp4
+
+    html_body = """
+    <html><body>
+      <iframe srcdoc="&lt;html&gt;&lt;body&gt;&lt;video id=&quot;video&quot;&gt;&lt;source src=&quot;https://masahub.fyi/go/?file=sample_clip.mp4&quot; type=&quot;video/mp4&quot;&gt;&lt;/video&gt;&lt;/body&gt;&lt;/html&gt;"></iframe>
+    </body></html>
+    """
+    assert extract_videojs_or_jsonld_mp4(html_body, base_url="https://masahub.fyi/sample/") == (
+        "https://masahub.fyi/go/?file=sample_clip.mp4"
+    )
+
 
 def test_desi_phase4_mydesi2_manifest_registry_and_html_scoping() -> None:
     manifest = get_manifest("mydesi2")

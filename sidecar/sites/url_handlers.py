@@ -1061,6 +1061,8 @@ _FSIBLOG_WATCH_RE = re.compile(
 )
 
 _LULUSTREAM_HOST_RE = re.compile(r"(?:^|\.)lulu(?:vido|vid|stream|vdo)\.[a-z0-9]+$", re.IGNORECASE)
+_STREAMFILE_HOST_RE = re.compile(r"(?:^|\.)streamfile\.[a-z0-9]+$", re.IGNORECASE)
+_XVS_CODE_RE = re.compile(r"""var\s+code\s*=\s*['"]([a-z0-9]+)['"]""", re.IGNORECASE)
 _EMBED_M3U8_RE = re.compile(r"""https?://[^\s'"\\<>]+\.m3u8(?:[^\s'"\\<>]*)?""", re.IGNORECASE)
 _EMBED_MP4_RE = re.compile(r"""https?://[^\s'"\\<>]+\.mp4(?:[^\s'"\\<>]*)?""", re.IGNORECASE)
 
@@ -1204,11 +1206,13 @@ async def _resolve_fsiblog(url: str) -> Dict[str, Any]:
 
     for embed_url in embed_urls:
         host = (urlsplit(embed_url).hostname or "").lower()
-        if not _LULUSTREAM_HOST_RE.search(host):
+        is_lulu = bool(_LULUSTREAM_HOST_RE.search(host))
+        is_streamfile = bool(_STREAMFILE_HOST_RE.search(host))
+        if not (is_lulu or is_streamfile):
             continue
 
         candidates = [embed_url]
-        if host != "luluvido.com":
+        if is_lulu and host != "luluvido.com":
             candidates.append(swap_host(embed_url, "luluvido.com"))
 
         for target_embed in candidates:
@@ -1240,7 +1244,48 @@ async def _resolve_fsiblog(url: str) -> Dict[str, Any]:
             if getattr(emb_resp, "status_code", 0) != 200:
                 continue
 
-            m3u8_url, mp4_url = _extract_lulustream_media(getattr(emb_resp, "text", "") or "")
+            emb_html = getattr(emb_resp, "text", "") or ""
+            m3u8_url, mp4_url = _extract_lulustream_media(emb_html)
+
+            if not (m3u8_url or mp4_url) and is_streamfile:
+                code_match = _XVS_CODE_RE.search(emb_html)
+                if not code_match:
+                    path_seg = urlsplit(target_embed).path.rstrip("/").split("/")[-1]
+                    file_code = path_seg.split(".")[0] if path_seg else ""
+                else:
+                    file_code = code_match.group(1)
+
+                if file_code:
+                    dl_url = f"https://{embed_host}/dl"
+                    dl_hdrs = {
+                        **hdrs,
+                        "Referer": target_embed,
+                        "Origin": f"https://{embed_host}",
+                        "X-Requested-With": "XMLHttpRequest",
+                    }
+                    try:
+                        async with host_limiter.acquire(dl_url):
+                            dl_resp = await interactive_pool.post(
+                                dl_url,
+                                data={
+                                    "op": "play",
+                                    "file_code": file_code,
+                                    "embed": "1",
+                                    "u": urlsplit(target_embed).path or "/",
+                                    "ref": item_url,
+                                },
+                                headers=dl_hdrs,
+                                cookies=cookies,
+                                timeout=15.0,
+                            )
+                        if getattr(dl_resp, "status_code", 0) == 200:
+                            payload = dl_resp.json()
+                            if isinstance(payload, dict) and payload.get("status") == "ok":
+                                combined = f"{payload.get('html') or ''}\n{payload.get('js') or ''}"
+                                m3u8_url, mp4_url = _extract_lulustream_media(combined)
+                    except Exception:
+                        pass
+
             if m3u8_url or mp4_url:
                 return {
                     "site_key": "fsiblog",
