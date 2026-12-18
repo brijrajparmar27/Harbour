@@ -28,6 +28,8 @@ import type {
   PreviewSessionInfo,
 } from '../../shared/ipc';
 import { WindowsBootSpinner } from '../components/WindowsBootSpinner';
+import { useShallow } from 'zustand/react/shallow';
+import type { JobTelemetry } from '../../shared/ws-protocol';
 import { useTelemetryStore } from '../stores/telemetry-store';
 
 type EromeViewMode = 'feed' | 'album' | 'bulk';
@@ -45,6 +47,12 @@ interface EromePageProps {
   onEnqueueItems: (items: DownloadEnqueueItem[]) => Promise<void>;
   onCancelDownload: (download: DownloadSummary) => Promise<void>;
   homeResetNonce?: number;
+  isVerifying?: boolean;
+  platformSelect?: React.ReactNode;
+  availabilityButton?: React.ReactNode;
+  statusBanner?: React.ReactNode;
+  externalTarget?: { kind: 'album' | 'profile'; url: string; nonce: number } | null;
+  onExternalBack?: () => void;
 }
 
 function parseAlbumUrlsInput(raw: string): { valid: string[]; invalid: string[] } {
@@ -133,12 +141,11 @@ const MediaDownloadButton = React.memo(function MediaDownloadButton({
           padding: compact ? '0 8px' : '0 10px',
           borderRadius: 7,
           border: '1px solid rgba(59, 130, 246, 0.45)',
-          background: 'rgba(15, 17, 21, 0.88)',
+          background: 'rgba(15, 17, 21, 0.9)',
           color: '#93c5fd',
           fontSize: 12,
           fontWeight: 600,
           cursor: 'pointer',
-          backdropFilter: 'blur(6px)',
         }}
       >
         <Download size={13} />
@@ -157,12 +164,11 @@ const MediaDownloadButton = React.memo(function MediaDownloadButton({
           gap: 4,
           padding: '4px 9px',
           borderRadius: 999,
-          background: 'rgba(11, 32, 25, 0.76)',
+          background: 'rgba(11, 32, 25, 0.88)',
           border: '1px solid rgba(16, 185, 129, 0.5)',
           color: '#34d399',
           fontSize: 11,
           fontWeight: 600,
-          backdropFilter: 'blur(6px)',
         }}
       >
         <Check size={11} />
@@ -186,13 +192,12 @@ const MediaDownloadButton = React.memo(function MediaDownloadButton({
           gap: 4,
           padding: '4px 9px',
           borderRadius: 999,
-          background: 'rgba(36, 14, 18, 0.76)',
+          background: 'rgba(36, 14, 18, 0.88)',
           border: '1px solid rgba(239, 68, 68, 0.5)',
           color: '#f87171',
           fontSize: 11,
           fontWeight: 600,
           cursor: 'pointer',
-          backdropFilter: 'blur(6px)',
         }}
       >
         <RotateCcw size={11} />
@@ -242,7 +247,7 @@ const MediaDownloadButton = React.memo(function MediaDownloadButton({
         gap: 5,
         padding: '4px 9px',
         borderRadius: 999,
-        background: 'rgba(15, 17, 21, 0.88)',
+        background: 'rgba(15, 17, 21, 0.9)',
         border: '1px solid rgba(59, 130, 246, 0.55)',
         color: '#93c5fd',
         fontSize: 11,
@@ -250,17 +255,16 @@ const MediaDownloadButton = React.memo(function MediaDownloadButton({
         fontVariantNumeric: 'tabular-nums',
         overflow: 'hidden',
         cursor: 'pointer',
-        backdropFilter: 'blur(6px)',
       }}
     >
       {!indeterminate && clamped > 0 && (
         <span
           style={{
             position: 'absolute',
-            top: 0,
-            left: 0,
-            bottom: 0,
-            width: `${clamped}%`,
+            inset: 0,
+            transform: `scaleX(${clamped / 100})`,
+            transformOrigin: 'left',
+            transition: 'transform 150ms linear',
             background: 'rgba(59, 130, 246, 0.35)',
             pointerEvents: 'none',
           }}
@@ -291,17 +295,36 @@ const AlbumDownloadControl = React.memo(function AlbumDownloadControl({
   onDownloadAlbum: (url: string) => void;
   onCancelDownloads: (downloads: DownloadSummary[]) => void;
 }): React.ReactElement {
-  const telemetryMap = useTelemetryStore((s) => s.jobs);
-
-  const stats = useMemo(() => {
+  const albumDownloads = useMemo(() => {
     const urls = itemUrls ?? [];
     const list: DownloadSummary[] = [];
     for (const u of urls) {
       const d = downloadsByUrl.get(u);
       if (d) list.push(d);
     }
+    return list;
+  }, [itemUrls, downloadsByUrl]);
 
-    const active = list.filter(
+  const activeJobIds = useMemo(
+    () =>
+      albumDownloads
+        .filter((d) => d.state !== 'completed' && d.state !== 'cancelled')
+        .map((d) => d.id),
+    [albumDownloads]
+  );
+
+  const telemetryMap = useTelemetryStore(
+    useShallow((s) => {
+      const subset: Record<string, JobTelemetry | undefined> = {};
+      for (const id of activeJobIds) {
+        subset[id] = s.jobs[id];
+      }
+      return subset;
+    })
+  );
+
+  const stats = useMemo(() => {
+    const active = albumDownloads.filter(
       (d) =>
         d.state === 'queued' ||
         d.state === 'resolving' ||
@@ -309,12 +332,12 @@ const AlbumDownloadControl = React.memo(function AlbumDownloadControl({
         d.state === 'remuxing' ||
         d.state === 'paused'
     );
-    const completed = list.filter((d) => d.state === 'completed').length;
-    const failed = list.filter((d) => d.state === 'failed').length;
-    const total = urls.length;
+    const completed = albumDownloads.filter((d) => d.state === 'completed').length;
+    const failed = albumDownloads.filter((d) => d.state === 'failed').length;
+    const total = itemUrls?.length ?? 0;
 
     let pctSum = 0;
-    for (const d of list) {
+    for (const d of albumDownloads) {
       if (d.state === 'completed') {
         pctSum += 100;
       } else if (d.state !== 'cancelled') {
@@ -331,7 +354,7 @@ const AlbumDownloadControl = React.memo(function AlbumDownloadControl({
     const percent = total > 0 ? Math.max(0, Math.min(100, pctSum / total)) : 0;
 
     return { active, completed, failed, total, percent };
-  }, [itemUrls, downloadsByUrl, telemetryMap]);
+  }, [itemUrls, albumDownloads, telemetryMap]);
 
   if (resolving) {
     return (
@@ -424,12 +447,11 @@ const AlbumDownloadControl = React.memo(function AlbumDownloadControl({
           <span
             style={{
               position: 'absolute',
-              top: 0,
-              left: 0,
-              bottom: 0,
-              width: `${stats.percent}%`,
+              inset: 0,
+              transform: `scaleX(${stats.percent / 100})`,
+              transformOrigin: 'left',
               background: anyPaused ? 'rgba(234, 179, 8, 0.22)' : 'rgba(59, 130, 246, 0.3)',
-              transition: 'width 150ms linear',
+              transition: 'transform 150ms linear',
               pointerEvents: 'none',
             }}
           />
@@ -571,6 +593,7 @@ const AlbumFeedCard = React.memo(function AlbumFeedCard({
             src={card.thumbnail}
             alt={card.title}
             loading="lazy"
+            decoding="async"
             style={{ width: '100%', height: '100%', objectFit: 'cover' }}
           />
         ) : (
@@ -670,10 +693,18 @@ export function EromePage({
   onEnqueueItems,
   onCancelDownload,
   homeResetNonce = 0,
+  isVerifying = false,
+  platformSelect,
+  availabilityButton,
+  statusBanner,
+  externalTarget,
+  onExternalBack,
 }: EromePageProps): React.ReactElement {
   const queryClient = useQueryClient();
   const feedScrollRef = useRef<HTMLDivElement | null>(null);
   const lastResetNonceRef = useRef(homeResetNonce);
+  const openedExternallyRef = useRef(false);
+  const lastExternalNonceRef = useRef(0);
 
   // Navigation & view state
   const [viewMode, setViewMode] = useState<EromeViewMode>('feed');
@@ -691,7 +722,6 @@ export function EromePage({
   const [albumError, setAlbumError] = useState<string | null>(null);
   const [albumLayout, setAlbumLayout] = useState<AlbumLayoutMode>('list');
   const [filter, setFilter] = useState<MediaFilter>('all');
-  const [hoveredItemId, setHoveredItemId] = useState<string | null>(null);
 
   // Inline video playback & Grid lightbox state (zero-leak preview lifecycle)
   const [playingVideoItem, setPlayingVideoItem] = useState<EromeMediaItem | null>(null);
@@ -739,13 +769,13 @@ export function EromePage({
   const feedQuery = useQuery({
     queryKey: ['erome-browse', feedUrl, page],
     queryFn: () => window.api.eromeBrowse({ url: feedUrl, page }),
-    enabled: isActive && sidecarReady && viewMode === 'feed' && !isSearching,
+    enabled: isActive && sidecarReady && !isVerifying && viewMode === 'feed' && !isSearching,
   });
 
   const searchQuery = useQuery({
     queryKey: ['erome-search', debouncedQuery, page],
     queryFn: () => window.api.eromeSearch({ query: debouncedQuery, page }),
-    enabled: isActive && sidecarReady && viewMode === 'feed' && isSearching,
+    enabled: isActive && sidecarReady && !isVerifying && viewMode === 'feed' && isSearching,
   });
 
   const activeFeedQuery = isSearching ? searchQuery : feedQuery;
@@ -774,6 +804,7 @@ export function EromePage({
   useEffect(() => {
     if (homeResetNonce === lastResetNonceRef.current) return;
     lastResetNonceRef.current = homeResetNonce;
+    openedExternallyRef.current = false;
     setPlayingVideoItem(null);
     setLightboxItemId(null);
     setActiveAlbum(null);
@@ -900,6 +931,27 @@ export function EromePage({
     },
     [recordAlbumUrls]
   );
+
+  useEffect(() => {
+    if (!externalTarget || externalTarget.nonce === lastExternalNonceRef.current) return;
+    lastExternalNonceRef.current = externalTarget.nonce;
+    if (externalTarget.kind === 'album') {
+      openedExternallyRef.current = true;
+      void openAlbum(externalTarget.url, 'feed');
+    } else {
+      openedExternallyRef.current = false;
+      setPlayingVideoItem(null);
+      setLightboxItemId(null);
+      setActiveAlbum(null);
+      setAlbumError(null);
+      setDebouncedQuery('');
+      setSearchInput('');
+      setFeedUrl(externalTarget.url);
+      setPage(1);
+      setViewMode('feed');
+      onExternalBack?.();
+    }
+  }, [externalTarget, openAlbum, onExternalBack]);
 
   const handleDownloadAlbumFromCard = useCallback(
     async (albumUrl: string, preloaded?: EromeAlbum) => {
@@ -1083,11 +1135,10 @@ export function EromePage({
 
   const renderHoverDownloadOverlay = (item: EromeMediaItem, compact = false) => {
     const dl = downloadsByUrl.get(item.url);
-    const isHovered = hoveredItemId === item.id;
     const hasStatus = Boolean(dl && dl.state !== 'cancelled');
-    if (!isHovered && !hasStatus) return null;
     return (
       <div
+        className={`media-hover-overlay${hasStatus ? ' is-visible' : ''}`}
         style={{
           position: 'absolute',
           top: 10,
@@ -1117,10 +1168,13 @@ export function EromePage({
               display: 'flex',
               alignItems: 'center',
               gap: 10,
+              flexWrap: 'wrap',
               flexShrink: 0,
             }}
           >
-            <div style={{ position: 'relative', flex: 1, display: 'flex', alignItems: 'center' }}>
+            {platformSelect}
+
+            <div style={{ position: 'relative', flex: 1, minWidth: 220, display: 'flex', alignItems: 'center' }}>
               <Search
                 size={15}
                 style={{ position: 'absolute', left: 14, color: 'var(--text-muted)', pointerEvents: 'none' }}
@@ -1200,6 +1254,8 @@ export function EromePage({
               <span>Bulk Download</span>
             </button>
 
+            {availabilityButton}
+
             <button
               type="button"
               title="Refresh"
@@ -1210,6 +1266,8 @@ export function EromePage({
               <RefreshCw size={15} />
             </button>
           </form>
+
+          {statusBanner}
 
           {albumError && (
             <div style={errorBannerStyle}>{albumError}</div>
@@ -1233,7 +1291,12 @@ export function EromePage({
             </div>
           )}
 
-          {activeFeedQuery.isError ? (
+          {isVerifying ? (
+            <div style={centeredStateStyle}>
+              <WindowsBootSpinner />
+              <span>Waiting for Cloudflare verification…</span>
+            </div>
+          ) : activeFeedQuery.isError ? (
             <div className="pill-base pill-error" style={{ alignSelf: 'flex-start', padding: '8px 14px', fontSize: 13 }}>
               {isSearching ? 'Search failed' : 'Failed to load trending albums'}:{' '}
               {activeFeedQuery.error instanceof Error ? activeFeedQuery.error.message : 'Unknown error'}
@@ -1337,7 +1400,13 @@ export function EromePage({
                   setLightboxItemId(null);
                   setActiveAlbum(null);
                   setAlbumError(null);
-                  setViewMode(returnViewOnBack);
+                  if (openedExternallyRef.current && onExternalBack) {
+                    openedExternallyRef.current = false;
+                    setViewMode('feed');
+                    onExternalBack();
+                  } else {
+                    setViewMode(returnViewOnBack);
+                  }
                 }}
                 className="btn-base btn-outline"
                 style={{ height: 34, padding: '0 14px', fontSize: 12.5, borderRadius: 9999 }}
@@ -1456,11 +1525,7 @@ export function EromePage({
                       return (
                         <div
                           key={item.id}
-                          onMouseEnter={() => setHoveredItemId(item.id)}
-                          onMouseLeave={() =>
-                            setHoveredItemId((curr) => (curr === item.id ? null : curr))
-                          }
-                          className="card-theme smooth-corners"
+                          className="card-theme smooth-corners media-hover-container"
                           style={{
                             position: 'relative',
                             width: '100%',
@@ -1475,6 +1540,7 @@ export function EromePage({
                               src={item.media_src}
                               alt={item.filename}
                               loading="lazy"
+                              decoding="async"
                               style={{
                                 width: '100%',
                                 height: 'auto',
@@ -1557,6 +1623,7 @@ export function EromePage({
                                   src={item.thumbnail}
                                   alt={item.filename}
                                   loading="lazy"
+                                  decoding="async"
                                   style={{ width: '100%', height: '100%', objectFit: 'contain' }}
                                 />
                               ) : (
@@ -1612,10 +1679,7 @@ export function EromePage({
                       <div
                         key={item.id}
                         onClick={() => setLightboxItemId(item.id)}
-                        onMouseEnter={() => setHoveredItemId(item.id)}
-                        onMouseLeave={() =>
-                          setHoveredItemId((curr) => (curr === item.id ? null : curr))
-                        }
+                        className="media-hover-container"
                         style={{
                           position: 'relative',
                           aspectRatio: '16 / 10',
@@ -1636,6 +1700,7 @@ export function EromePage({
                             src={item.media_src}
                             alt={item.filename}
                             loading="lazy"
+                            decoding="async"
                             style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                           />
                         ) : (
@@ -1645,6 +1710,7 @@ export function EromePage({
                                 src={item.thumbnail}
                                 alt={item.filename}
                                 loading="lazy"
+                                decoding="async"
                                 style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                               />
                             ) : (
@@ -1776,6 +1842,7 @@ export function EromePage({
                   <img
                     src={lightboxItem.media_src}
                     alt={lightboxItem.filename}
+                    decoding="async"
                     style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
                   />
                 ) : (

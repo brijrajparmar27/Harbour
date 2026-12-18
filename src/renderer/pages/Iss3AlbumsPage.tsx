@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -21,6 +21,8 @@ import type {
   EromeMediaItem,
 } from '../../shared/ipc';
 import { WindowsBootSpinner } from '../components/WindowsBootSpinner';
+import { useShallow } from 'zustand/react/shallow';
+import type { JobTelemetry } from '../../shared/ws-protocol';
 import { useTelemetryStore } from '../stores/telemetry-store';
 
 type ViewMode = 'feed' | 'album';
@@ -35,6 +37,12 @@ interface Iss3AlbumsPageProps {
   onEnqueueItems: (items: DownloadEnqueueItem[]) => Promise<void>;
   onCancelDownload: (download: DownloadSummary) => Promise<void>;
   homeResetNonce?: number;
+  isVerifying?: boolean;
+  platformSelect?: React.ReactNode;
+  availabilityButton?: React.ReactNode;
+  statusBanner?: React.ReactNode;
+  externalTarget?: { url: string; nonce: number } | null;
+  onExternalBack?: () => void;
 }
 
 function itemToEnqueueItem(item: EromeMediaItem, album: EromeAlbum): DownloadEnqueueItem {
@@ -90,12 +98,11 @@ const PhotoDownloadButton = React.memo(function PhotoDownloadButton({
           padding: compact ? '0 8px' : '0 10px',
           borderRadius: 7,
           border: '1px solid rgba(59, 130, 246, 0.45)',
-          background: 'rgba(15, 17, 21, 0.88)',
+          background: 'rgba(15, 17, 21, 0.9)',
           color: '#93c5fd',
           fontSize: 12,
           fontWeight: 600,
           cursor: 'pointer',
-          backdropFilter: 'blur(6px)',
         }}
       >
         <Download size={13} />
@@ -114,12 +121,11 @@ const PhotoDownloadButton = React.memo(function PhotoDownloadButton({
           gap: 4,
           padding: '4px 9px',
           borderRadius: 999,
-          background: 'rgba(11, 32, 25, 0.76)',
+          background: 'rgba(11, 32, 25, 0.88)',
           border: '1px solid rgba(16, 185, 129, 0.5)',
           color: '#34d399',
           fontSize: 11,
           fontWeight: 600,
-          backdropFilter: 'blur(6px)',
         }}
       >
         <Check size={11} />
@@ -143,13 +149,12 @@ const PhotoDownloadButton = React.memo(function PhotoDownloadButton({
           gap: 4,
           padding: '4px 9px',
           borderRadius: 999,
-          background: 'rgba(36, 14, 18, 0.76)',
+          background: 'rgba(36, 14, 18, 0.88)',
           border: '1px solid rgba(239, 68, 68, 0.5)',
           color: '#f87171',
           fontSize: 11,
           fontWeight: 600,
           cursor: 'pointer',
-          backdropFilter: 'blur(6px)',
         }}
       >
         <RotateCcw size={11} />
@@ -191,7 +196,7 @@ const PhotoDownloadButton = React.memo(function PhotoDownloadButton({
         gap: 5,
         padding: '4px 9px',
         borderRadius: 999,
-        background: 'rgba(15, 17, 21, 0.88)',
+        background: 'rgba(15, 17, 21, 0.9)',
         border: '1px solid rgba(59, 130, 246, 0.55)',
         color: '#93c5fd',
         fontSize: 11,
@@ -199,17 +204,16 @@ const PhotoDownloadButton = React.memo(function PhotoDownloadButton({
         fontVariantNumeric: 'tabular-nums',
         overflow: 'hidden',
         cursor: 'pointer',
-        backdropFilter: 'blur(6px)',
       }}
     >
       {!indeterminate && clamped > 0 && (
         <span
           style={{
             position: 'absolute',
-            top: 0,
-            left: 0,
-            bottom: 0,
-            width: `${clamped}%`,
+            inset: 0,
+            transform: `scaleX(${clamped / 100})`,
+            transformOrigin: 'left',
+            transition: 'transform 150ms linear',
             background: 'rgba(59, 130, 246, 0.35)',
             pointerEvents: 'none',
           }}
@@ -238,17 +242,36 @@ const AlbumDownloadControl = React.memo(function AlbumDownloadControl({
   onDownloadAlbum: (url: string) => void;
   onCancelDownloads: (downloads: DownloadSummary[]) => void;
 }): React.ReactElement {
-  const telemetryMap = useTelemetryStore((s) => s.jobs);
-
-  const stats = useMemo(() => {
+  const albumDownloads = useMemo(() => {
     const urls = itemUrls ?? [];
     const list: DownloadSummary[] = [];
     for (const u of urls) {
       const d = downloadsByUrl.get(u);
       if (d) list.push(d);
     }
+    return list;
+  }, [itemUrls, downloadsByUrl]);
 
-    const active = list.filter(
+  const activeJobIds = useMemo(
+    () =>
+      albumDownloads
+        .filter((d) => d.state !== 'completed' && d.state !== 'cancelled')
+        .map((d) => d.id),
+    [albumDownloads]
+  );
+
+  const telemetryMap = useTelemetryStore(
+    useShallow((s) => {
+      const subset: Record<string, JobTelemetry | undefined> = {};
+      for (const id of activeJobIds) {
+        subset[id] = s.jobs[id];
+      }
+      return subset;
+    })
+  );
+
+  const stats = useMemo(() => {
+    const active = albumDownloads.filter(
       (d) =>
         d.state === 'queued' ||
         d.state === 'resolving' ||
@@ -256,11 +279,11 @@ const AlbumDownloadControl = React.memo(function AlbumDownloadControl({
         d.state === 'remuxing' ||
         d.state === 'paused'
     );
-    const completed = list.filter((d) => d.state === 'completed').length;
-    const total = urls.length;
+    const completed = albumDownloads.filter((d) => d.state === 'completed').length;
+    const total = itemUrls?.length ?? 0;
 
     let pctSum = 0;
-    for (const d of list) {
+    for (const d of albumDownloads) {
       if (d.state === 'completed') {
         pctSum += 100;
       } else if (d.state !== 'cancelled') {
@@ -275,7 +298,7 @@ const AlbumDownloadControl = React.memo(function AlbumDownloadControl({
     const avgPct = total > 0 ? Math.round(pctSum / total) : 0;
 
     return { active, completed, total, avgPct };
-  }, [itemUrls, downloadsByUrl, telemetryMap]);
+  }, [itemUrls, albumDownloads, telemetryMap]);
 
   const isHeader = variant === 'header';
 
@@ -331,10 +354,10 @@ const AlbumDownloadControl = React.memo(function AlbumDownloadControl({
         <span
           style={{
             position: 'absolute',
-            top: 0,
-            left: 0,
-            bottom: 0,
-            width: `${stats.avgPct}%`,
+            inset: 0,
+            transform: `scaleX(${stats.avgPct / 100})`,
+            transformOrigin: 'left',
+            transition: 'transform 150ms linear',
             background: 'rgba(59, 130, 246, 0.35)',
             pointerEvents: 'none',
           }}
@@ -454,6 +477,7 @@ const AlbumFeedCard = React.memo(function AlbumFeedCard({
             src={card.thumbnail}
             alt={card.title}
             loading="lazy"
+            decoding="async"
             style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
           />
         ) : (
@@ -511,8 +535,17 @@ export function Iss3AlbumsPage({
   onEnqueueItems,
   onCancelDownload,
   homeResetNonce = 0,
+  isVerifying = false,
+  platformSelect,
+  availabilityButton,
+  statusBanner,
+  externalTarget,
+  onExternalBack,
 }: Iss3AlbumsPageProps): React.ReactElement {
   const queryClient = useQueryClient();
+  const lastResetNonceRef = useRef(homeResetNonce);
+  const openedExternallyRef = useRef(false);
+  const lastExternalNonceRef = useRef(0);
 
   const [viewMode, setViewMode] = useState<ViewMode>('feed');
   const [searchInput, setSearchInput] = useState('');
@@ -527,11 +560,15 @@ export function Iss3AlbumsPage({
   const [albumItemUrlsByAlbum, setAlbumItemUrlsByAlbum] = useState<Record<string, string[]>>({});
 
   useEffect(() => {
-    if (homeResetNonce <= 0) return;
+    if (homeResetNonce === lastResetNonceRef.current) return;
+    lastResetNonceRef.current = homeResetNonce;
+    openedExternallyRef.current = false;
     setViewMode('feed');
     setSearchInput('');
     setDebouncedQuery('');
     setPage(1);
+    setActiveAlbum(null);
+    setAlbumError(null);
     setLightboxItemId(null);
   }, [homeResetNonce]);
 
@@ -556,7 +593,7 @@ export function Iss3AlbumsPage({
   const browseQuery = useQuery({
     queryKey: ['iss3-albums-browse', DEFAULT_FEED_URL, page],
     queryFn: () => window.api.iss3AlbumsBrowse({ url: DEFAULT_FEED_URL, page }),
-    enabled: isActive && sidecarReady && !isSearching && viewMode === 'feed',
+    enabled: isActive && sidecarReady && !isVerifying && !isSearching && viewMode === 'feed',
     staleTime: 3 * 60 * 1000,
     placeholderData: (prev) => prev,
   });
@@ -564,7 +601,7 @@ export function Iss3AlbumsPage({
   const searchQuery = useQuery({
     queryKey: ['iss3-albums-search', debouncedQuery, page],
     queryFn: () => window.api.iss3AlbumsSearch({ query: debouncedQuery, page }),
-    enabled: isActive && sidecarReady && isSearching && viewMode === 'feed',
+    enabled: isActive && sidecarReady && !isVerifying && isSearching && viewMode === 'feed',
     staleTime: 3 * 60 * 1000,
     placeholderData: (prev) => prev,
   });
@@ -600,6 +637,13 @@ export function Iss3AlbumsPage({
     },
     [recordAlbumUrls]
   );
+
+  useEffect(() => {
+    if (!externalTarget || externalTarget.nonce === lastExternalNonceRef.current) return;
+    lastExternalNonceRef.current = externalTarget.nonce;
+    openedExternallyRef.current = true;
+    void openAlbum(externalTarget.url);
+  }, [externalTarget, openAlbum]);
 
   const handleDownloadAlbum = useCallback(
     async (albumUrl: string, preloaded?: EromeAlbum) => {
@@ -695,15 +739,17 @@ export function Iss3AlbumsPage({
         <>
           <form
             onSubmit={handleSearchSubmit}
-            style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}
+            style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', flexShrink: 0 }}
           >
-            <div style={{ position: 'relative', flex: 1, display: 'flex', alignItems: 'center' }}>
+            {platformSelect}
+
+            <div style={{ position: 'relative', flex: 1, minWidth: 220, display: 'flex', alignItems: 'center' }}>
               <Search
                 size={15}
                 style={{
                   position: 'absolute',
-                  left: 13,
-                  color: 'var(--text-tertiary)',
+                  left: 14,
+                  color: 'var(--text-muted)',
                   pointerEvents: 'none',
                 }}
               />
@@ -714,12 +760,8 @@ export function Iss3AlbumsPage({
                 placeholder="Search photo galleries or paste an indiansexstories3.com/indian-sex-photos/… URL"
                 className="input-theme"
                 style={{
-                  width: '100%',
-                  height: 38,
-                  paddingLeft: 38,
-                  paddingRight: searchInput ? 34 : 14,
-                  borderRadius: 9999,
-                  fontSize: 13,
+                  height: 40,
+                  padding: '0 36px 0 38px',
                 }}
               />
               {searchInput && (
@@ -752,11 +794,13 @@ export function Iss3AlbumsPage({
               <button
                 type="submit"
                 className="btn-base btn-primary"
-                style={{ height: 38, padding: '0 16px', borderRadius: 9999, fontSize: 13 }}
+                style={{ height: 40, padding: '0 16px', borderRadius: 9999, fontSize: 13, flexShrink: 0 }}
               >
                 Open Gallery
               </button>
             )}
+
+            {availabilityButton}
 
             <button
               type="button"
@@ -764,7 +808,7 @@ export function Iss3AlbumsPage({
               onClick={handleRefreshFeed}
               disabled={activeFeedQuery.isFetching}
               className="btn-base btn-outline"
-              style={{ width: 38, height: 38, padding: 0, borderRadius: 9999 }}
+              style={{ width: 40, height: 40, padding: 0, borderRadius: 9999, flexShrink: 0 }}
             >
               <RefreshCw
                 size={15}
@@ -773,11 +817,18 @@ export function Iss3AlbumsPage({
             </button>
           </form>
 
+          {statusBanner}
+
           {albumError && (
             <div style={errorBannerStyle}>{albumError}</div>
           )}
 
-          {activeFeedQuery.isLoading && !feedData ? (
+          {isVerifying ? (
+            <div style={centeredStateStyle}>
+              <WindowsBootSpinner size={28} dotSize={4.5} label="Waiting for verification" />
+              <span>Waiting for Cloudflare verification…</span>
+            </div>
+          ) : activeFeedQuery.isLoading && !feedData ? (
             <div style={centeredStateStyle}>
               <WindowsBootSpinner size={28} dotSize={4.5} label="Loading photo galleries" />
               <span>Loading photo galleries…</span>
@@ -886,6 +937,12 @@ export function Iss3AlbumsPage({
                 onClick={() => {
                   setViewMode('feed');
                   setLightboxItemId(null);
+                  setActiveAlbum(null);
+                  setAlbumError(null);
+                  if (openedExternallyRef.current && onExternalBack) {
+                    openedExternallyRef.current = false;
+                    onExternalBack();
+                  }
                 }}
                 className="btn-base btn-outline"
                 style={{ height: 34, padding: '0 12px', borderRadius: 9999, fontSize: 12.5 }}
@@ -973,6 +1030,7 @@ export function Iss3AlbumsPage({
                       src={item.media_src}
                       alt={item.filename}
                       loading="lazy"
+                      decoding="async"
                       style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
                     />
                     <div style={{ position: 'absolute', right: 8, bottom: 8 }}>
@@ -1074,6 +1132,7 @@ export function Iss3AlbumsPage({
             <img
               src={lightboxItem.media_src}
               alt={lightboxItem.filename}
+              decoding="async"
               onClick={(e) => e.stopPropagation()}
               style={{
                 maxWidth: '90vw',

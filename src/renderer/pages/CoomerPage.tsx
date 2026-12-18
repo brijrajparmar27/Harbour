@@ -33,6 +33,8 @@ import type {
 } from '../../shared/ipc';
 import { Select } from '../components/ui/Select';
 import { WindowsBootSpinner } from '../components/WindowsBootSpinner';
+import { useShallow } from 'zustand/react/shallow';
+import type { JobTelemetry } from '../../shared/ws-protocol';
 import { useTelemetryStore } from '../stores/telemetry-store';
 
 type CoomerViewMode = 'landing' | 'creator' | 'post';
@@ -67,6 +69,18 @@ interface CoomerPageProps {
   onEnqueueItems: (items: DownloadEnqueueItem[]) => Promise<void>;
   onCancelDownload: (download: DownloadSummary) => Promise<void>;
   homeResetNonce?: number;
+  isVerifying?: boolean;
+  platformSelect?: React.ReactNode;
+  availabilityButton?: React.ReactNode;
+  statusBanner?: React.ReactNode;
+  externalTarget?: {
+    kind: 'post' | 'creator';
+    service: string;
+    user: string;
+    postId?: string;
+    nonce: number;
+  } | null;
+  onExternalBack?: () => void;
 }
 
 const MEDIA_TIMEOUT_MS = 22_000;
@@ -222,6 +236,7 @@ function ResilientMediaImage({
         src={effectiveSrc}
         alt={alt}
         loading={mode === 'list' && retryCount === 0 ? 'lazy' : undefined}
+        decoding="async"
         onClick={onClick}
         onLoad={() => setStatus('loaded')}
         onError={() => {
@@ -300,12 +315,11 @@ const AttachmentDownloadButton = React.memo(function AttachmentDownloadButton({
           padding: compact ? '0 8px' : '0 10px',
           borderRadius: 7,
           border: '1px solid rgba(59, 130, 246, 0.45)',
-          background: 'rgba(15, 17, 21, 0.88)',
+          background: 'rgba(15, 17, 21, 0.9)',
           color: '#93c5fd',
           fontSize: 12,
           fontWeight: 600,
           cursor: 'pointer',
-          backdropFilter: 'blur(6px)',
         }}
       >
         <Download size={13} />
@@ -324,12 +338,11 @@ const AttachmentDownloadButton = React.memo(function AttachmentDownloadButton({
           gap: 4,
           padding: '4px 9px',
           borderRadius: 999,
-          background: 'rgba(11, 32, 25, 0.76)',
+          background: 'rgba(11, 32, 25, 0.88)',
           border: '1px solid rgba(16, 185, 129, 0.5)',
           color: '#34d399',
           fontSize: 11,
           fontWeight: 600,
-          backdropFilter: 'blur(6px)',
         }}
       >
         <Check size={11} />
@@ -353,13 +366,12 @@ const AttachmentDownloadButton = React.memo(function AttachmentDownloadButton({
           gap: 4,
           padding: '4px 9px',
           borderRadius: 999,
-          background: 'rgba(36, 14, 18, 0.76)',
+          background: 'rgba(36, 14, 18, 0.88)',
           border: '1px solid rgba(239, 68, 68, 0.5)',
           color: '#f87171',
           fontSize: 11,
           fontWeight: 600,
           cursor: 'pointer',
-          backdropFilter: 'blur(6px)',
         }}
       >
         <RotateCcw size={11} />
@@ -409,7 +421,7 @@ const AttachmentDownloadButton = React.memo(function AttachmentDownloadButton({
         gap: 5,
         padding: '4px 9px',
         borderRadius: 999,
-        background: 'rgba(15, 17, 21, 0.88)',
+        background: 'rgba(15, 17, 21, 0.9)',
         border: '1px solid rgba(59, 130, 246, 0.55)',
         color: '#93c5fd',
         fontSize: 11,
@@ -417,17 +429,16 @@ const AttachmentDownloadButton = React.memo(function AttachmentDownloadButton({
         fontVariantNumeric: 'tabular-nums',
         overflow: 'hidden',
         cursor: 'pointer',
-        backdropFilter: 'blur(6px)',
       }}
     >
       {!indeterminate && clamped > 0 && (
         <span
           style={{
             position: 'absolute',
-            top: 0,
-            left: 0,
-            bottom: 0,
-            width: `${clamped}%`,
+            inset: 0,
+            transform: `scaleX(${clamped / 100})`,
+            transformOrigin: 'left',
+            transition: 'transform 150ms linear',
             background: 'rgba(59, 130, 246, 0.35)',
             pointerEvents: 'none',
           }}
@@ -450,15 +461,35 @@ const PostDownloadAllControl = React.memo(function PostDownloadAllControl({
   onDownloadAll: () => void;
   onCancelDownloads: (downloads: DownloadSummary[]) => void;
 }): React.ReactElement {
-  const telemetryMap = useTelemetryStore((s) => s.jobs);
-
-  const stats = useMemo(() => {
+  const postDownloads = useMemo(() => {
     const list: DownloadSummary[] = [];
     for (const item of post.items) {
       const d = downloadsByUrl.get(item.url);
       if (d) list.push(d);
     }
-    const active = list.filter(
+    return list;
+  }, [post.items, downloadsByUrl]);
+
+  const activeJobIds = useMemo(
+    () =>
+      postDownloads
+        .filter((d) => d.state !== 'completed' && d.state !== 'cancelled')
+        .map((d) => d.id),
+    [postDownloads]
+  );
+
+  const telemetryMap = useTelemetryStore(
+    useShallow((s) => {
+      const subset: Record<string, JobTelemetry | undefined> = {};
+      for (const id of activeJobIds) {
+        subset[id] = s.jobs[id];
+      }
+      return subset;
+    })
+  );
+
+  const stats = useMemo(() => {
+    const active = postDownloads.filter(
       (d) =>
         d.state === 'queued' ||
         d.state === 'resolving' ||
@@ -466,12 +497,12 @@ const PostDownloadAllControl = React.memo(function PostDownloadAllControl({
         d.state === 'remuxing' ||
         d.state === 'paused'
     );
-    const completed = list.filter((d) => d.state === 'completed').length;
-    const failed = list.filter((d) => d.state === 'failed').length;
+    const completed = postDownloads.filter((d) => d.state === 'completed').length;
+    const failed = postDownloads.filter((d) => d.state === 'failed').length;
     const total = post.items.length;
 
     let pctSum = 0;
-    for (const d of list) {
+    for (const d of postDownloads) {
       if (d.state === 'completed') {
         pctSum += 100;
       } else if (d.state !== 'cancelled') {
@@ -487,7 +518,7 @@ const PostDownloadAllControl = React.memo(function PostDownloadAllControl({
     }
     const percent = total > 0 ? Math.max(0, Math.min(100, pctSum / total)) : 0;
     return { active, completed, failed, total, percent };
-  }, [post.items, downloadsByUrl, telemetryMap]);
+  }, [post.items.length, postDownloads, telemetryMap]);
 
   if (stats.total > 0 && stats.completed === stats.total && stats.active.length === 0) {
     return (
@@ -545,10 +576,10 @@ const PostDownloadAllControl = React.memo(function PostDownloadAllControl({
           <span
             style={{
               position: 'absolute',
-              top: 0,
-              left: 0,
-              bottom: 0,
-              width: `${stats.percent}%`,
+              inset: 0,
+              transform: `scaleX(${stats.percent / 100})`,
+              transformOrigin: 'left',
+              transition: 'transform 150ms linear',
               background: 'rgba(59, 130, 246, 0.3)',
               pointerEvents: 'none',
             }}
@@ -627,6 +658,7 @@ const CreatorTile = React.memo(function CreatorTile({
             src={creator.avatar}
             alt={creator.name}
             loading="lazy"
+            decoding="async"
             onError={() => setImgFailed(true)}
             style={{ width: '100%', height: '100%', objectFit: 'cover' }}
           />
@@ -708,6 +740,7 @@ const PostSummaryCard = React.memo(function PostSummaryCard({
             src={post.thumbnail}
             alt={titleText}
             loading="lazy"
+            decoding="async"
             style={{ width: '100%', height: '100%', objectFit: 'cover' }}
           />
         ) : post.video_count > 0 ? (
@@ -841,10 +874,18 @@ export function CoomerPage({
   onEnqueueItems,
   onCancelDownload,
   homeResetNonce = 0,
+  isVerifying = false,
+  platformSelect,
+  availabilityButton,
+  statusBanner,
+  externalTarget,
+  onExternalBack,
 }: CoomerPageProps): React.ReactElement {
   const queryClient = useQueryClient();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const lastResetNonceRef = useRef(homeResetNonce);
+  const openedExternallyRef = useRef(false);
+  const lastExternalNonceRef = useRef(0);
 
   const [viewMode, setViewMode] = useState<CoomerViewMode>('landing');
   const [returnView, setReturnView] = useState<'landing' | 'creator'>('landing');
@@ -874,7 +915,6 @@ export function CoomerPage({
   const [postError, setPostError] = useState<string | null>(null);
   const [mediaFilter, setMediaFilter] = useState<MediaFilter>('all');
   const [layoutMode, setLayoutMode] = useState<LayoutMode>('grid');
-  const [hoveredItemId, setHoveredItemId] = useState<string | null>(null);
 
   // Video preview & Lightbox state (zero-leak lifecycle)
   const [playingVideoItem, setPlayingVideoItem] = useState<CoomerAttachment | null>(null);
@@ -935,7 +975,12 @@ export function CoomerPage({
         page: creatorsPage,
         limit: creatorsLimit,
       }),
-    enabled: isActive && sidecarReady && viewMode === 'landing' && landingSection !== 'posts',
+    enabled:
+      isActive &&
+      sidecarReady &&
+      !isVerifying &&
+      viewMode === 'landing' &&
+      landingSection !== 'posts',
     staleTime: 10 * 60 * 1000,
   });
 
@@ -946,7 +991,12 @@ export function CoomerPage({
         query: debouncedQuery,
         page: postsPage,
       }),
-    enabled: isActive && sidecarReady && viewMode === 'landing' && landingSection !== 'creators',
+    enabled:
+      isActive &&
+      sidecarReady &&
+      !isVerifying &&
+      viewMode === 'landing' &&
+      landingSection !== 'creators',
   });
 
   const creatorPostsQuery = useQuery({
@@ -964,7 +1014,12 @@ export function CoomerPage({
         query: creatorDebouncedSearch,
         page: creatorPostsPage,
       }),
-    enabled: isActive && sidecarReady && viewMode === 'creator' && Boolean(selectedCreator),
+    enabled:
+      isActive &&
+      sidecarReady &&
+      !isVerifying &&
+      viewMode === 'creator' &&
+      Boolean(selectedCreator),
   });
 
   const teardownVideoElement = useCallback(() => {
@@ -988,6 +1043,7 @@ export function CoomerPage({
   useEffect(() => {
     if (homeResetNonce === lastResetNonceRef.current) return;
     lastResetNonceRef.current = homeResetNonce;
+    openedExternallyRef.current = false;
     setPlayingVideoItem(null);
     setLightboxItemId(null);
     setActivePost(null);
@@ -1124,6 +1180,22 @@ export function CoomerPage({
     []
   );
 
+  useEffect(() => {
+    if (!externalTarget || externalTarget.nonce === lastExternalNonceRef.current) return;
+    lastExternalNonceRef.current = externalTarget.nonce;
+    openedExternallyRef.current = true;
+    if (externalTarget.kind === 'post' && externalTarget.postId) {
+      void openPostDetail(
+        externalTarget.service,
+        externalTarget.user,
+        externalTarget.postId,
+        'landing'
+      );
+    } else {
+      openCreatorProfile(externalTarget.service, externalTarget.user);
+    }
+  }, [externalTarget, openPostDetail, openCreatorProfile]);
+
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!trimmedInput) return;
@@ -1224,11 +1296,12 @@ export function CoomerPage({
 
   const renderDownloadOverlay = (item: CoomerAttachment, compact = false) => {
     const dl = downloadsByUrl.get(item.url);
-    const isHovered = hoveredItemId === item.id;
     const hasStatus = Boolean(dl && dl.state !== 'cancelled');
-    if (!isHovered && !hasStatus) return null;
     return (
-      <div style={{ position: 'absolute', top: 10, right: 10, zIndex: 10 }}>
+      <div
+        className={`media-hover-overlay${hasStatus ? ' is-visible' : ''}`}
+        style={{ position: 'absolute', top: 10, right: 10, zIndex: 10 }}
+      >
         <AttachmentDownloadButton
           item={item}
           download={dl}
@@ -1254,7 +1327,9 @@ export function CoomerPage({
             onSubmit={handleSearchSubmit}
             style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', flexShrink: 0 }}
           >
-            <div style={{ position: 'relative', flex: '1 1 280px', display: 'flex', alignItems: 'center' }}>
+            {platformSelect}
+
+            <div style={{ position: 'relative', flex: '1 1 220px', display: 'flex', alignItems: 'center' }}>
               <Search
                 size={15}
                 style={{ position: 'absolute', left: 14, color: 'var(--text-muted)', pointerEvents: 'none' }}
@@ -1323,6 +1398,8 @@ export function CoomerPage({
               options={SORT_OPTIONS}
             />
 
+            {availabilityButton}
+
             <button
               type="button"
               title="Refresh"
@@ -1333,6 +1410,8 @@ export function CoomerPage({
               <RefreshCw size={15} />
             </button>
           </form>
+
+          {statusBanner}
 
           {/* Section Switcher */}
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexShrink: 0 }}>
@@ -1370,6 +1449,12 @@ export function CoomerPage({
             )}
           </div>
 
+          {isVerifying ? (
+            <div style={centeredStateStyle}>
+              <WindowsBootSpinner />
+              <span>Waiting for Cloudflare verification…</span>
+            </div>
+          ) : (
           <div ref={scrollRef} style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 20, paddingRight: 4 }}>
             {/* Creators section */}
             {landingSection !== 'posts' && (
@@ -1488,6 +1573,7 @@ export function CoomerPage({
               </section>
             )}
           </div>
+          )}
         </>
       )}
 
@@ -1510,6 +1596,10 @@ export function CoomerPage({
                 onClick={() => {
                   setSelectedCreator(null);
                   setViewMode('landing');
+                  if (openedExternallyRef.current && onExternalBack) {
+                    openedExternallyRef.current = false;
+                    onExternalBack();
+                  }
                 }}
                 className="btn-base btn-outline"
                 style={{ height: 34, padding: '0 14px', fontSize: 12.5, borderRadius: 9999 }}
@@ -1522,6 +1612,7 @@ export function CoomerPage({
                 <img
                   src={creatorProfile.avatar}
                   alt={creatorDisplayName}
+                  decoding="async"
                   style={{ width: 38, height: 38, borderRadius: 12, objectFit: 'cover', flexShrink: 0 }}
                 />
               )}
@@ -1635,7 +1726,13 @@ export function CoomerPage({
                   setLightboxItemId(null);
                   setActivePost(null);
                   setPostError(null);
-                  setViewMode(returnView);
+                  if (returnView === 'landing' && openedExternallyRef.current && onExternalBack) {
+                    openedExternallyRef.current = false;
+                    setViewMode('landing');
+                    onExternalBack();
+                  } else {
+                    setViewMode(returnView);
+                  }
                 }}
                 className="btn-base btn-outline"
                 style={{ height: 34, padding: '0 14px', fontSize: 12.5, borderRadius: 9999 }}
@@ -1831,10 +1928,7 @@ export function CoomerPage({
                       <div
                         key={item.id}
                         onClick={() => setLightboxItemId(item.id)}
-                        onMouseEnter={() => setHoveredItemId(item.id)}
-                        onMouseLeave={() =>
-                          setHoveredItemId((curr) => (curr === item.id ? null : curr))
-                        }
+                        className="media-hover-container"
                         style={{
                           position: 'relative',
                           aspectRatio: '16 / 10',
@@ -1854,6 +1948,7 @@ export function CoomerPage({
                             src={item.thumbnail || item.media_src}
                             alt={item.filename}
                             loading="lazy"
+                            decoding="async"
                             style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                           />
                         ) : (
@@ -1901,11 +1996,7 @@ export function CoomerPage({
                       return (
                         <div
                           key={item.id}
-                          onMouseEnter={() => setHoveredItemId(item.id)}
-                          onMouseLeave={() =>
-                            setHoveredItemId((curr) => (curr === item.id ? null : curr))
-                          }
-                          className="card-theme smooth-corners"
+                          className="card-theme smooth-corners media-hover-container"
                           style={{ position: 'relative', width: '100%', borderRadius: 18, overflow: 'hidden' }}
                         >
                           {renderDownloadOverlay(item)}

@@ -3,13 +3,16 @@ import time
 from typing import Any, Dict, List
 
 from sites import (
+    coomer,
     desitales2,
     eporner,
+    erome,
     fsiblog,
     hanime1,
     hanimetv,
     hentaimama,
     indiansexstories3,
+    indiansexstories3_albums,
     jabletv,
     javbangers,
     masahub,
@@ -23,7 +26,7 @@ from sites import (
     youporn,
 )
 from sites.crawler_utils import CfChallengeRequiredError, MirrorsBlockedError
-from sites.manifest import canonical_site_key, list_site_info
+from sites.manifest import canonical_site_key, get_manifest, list_site_info
 
 ADAPTERS: Dict[str, Any] = {
     "jable": jabletv,
@@ -100,26 +103,55 @@ async def search_site(site: str, query: str, page: int = 1) -> Dict[str, Any]:
     }
 
 
+async def _probe_album_items(site_key: str) -> List[Dict[str, Any]]:
+    if site_key == "erome":
+        res = await erome.browse_feed("", 1)
+        return res.get("items") or []
+    if site_key == "coomer":
+        res = await coomer.fetch_recent_posts(page=1)
+        return res.get("items") or []
+    if site_key == "indiansexstories3_albums":
+        res = await indiansexstories3_albums.browse_feed("", 1)
+        return res.get("items") or []
+    raise KeyError(f"Unsupported site: {site_key}")
+
+
 async def probe_site(site: str, timeout: float = 7.0) -> Dict[str, Any]:
     """Check whether a platform is reachable and returning content on page 1."""
-    adapter = get_adapter(site)
+    resolved = canonical_site_key(site)
+    manifest = get_manifest(resolved)
+    is_album = manifest is not None and manifest.kind == "album"
+    if is_album:
+        site_key = manifest.key
+        site_name = manifest.name
+    else:
+        adapter = get_adapter(site)
+        site_key = adapter.SITE_KEY
+        site_name = adapter.SITE_NAME
+
     t0 = time.monotonic()
     try:
-        result = await asyncio.wait_for(browse_site(adapter.SITE_KEY, "", 1), timeout=timeout)
+        if is_album:
+            items = await asyncio.wait_for(_probe_album_items(site_key), timeout=timeout)
+            result = None
+        else:
+            result = await asyncio.wait_for(browse_site(site_key, "", 1), timeout=timeout)
+            items = result.get("items") or []
         latency_ms = int((time.monotonic() - t0) * 1000)
-        items = result.get("items") or []
         if items:
-            return {
-                "site": adapter.SITE_KEY,
-                "name": adapter.SITE_NAME,
+            payload: Dict[str, Any] = {
+                "site": site_key,
+                "name": site_name,
                 "available": True,
                 "status": "ok",
                 "latencyMs": latency_ms,
-                "browseResult": result,
             }
+            if result is not None:
+                payload["browseResult"] = result
+            return payload
         return {
-            "site": adapter.SITE_KEY,
-            "name": adapter.SITE_NAME,
+            "site": site_key,
+            "name": site_name,
             "available": False,
             "status": "empty",
             "reason": "No content returned",
@@ -128,8 +160,8 @@ async def probe_site(site: str, timeout: float = 7.0) -> Dict[str, Any]:
     except CfChallengeRequiredError as exc:
         latency_ms = int((time.monotonic() - t0) * 1000)
         return {
-            "site": adapter.SITE_KEY,
-            "name": adapter.SITE_NAME,
+            "site": site_key,
+            "name": site_name,
             "available": False,
             "status": "cf_required",
             "reason": "Cloudflare check required",
@@ -139,8 +171,8 @@ async def probe_site(site: str, timeout: float = 7.0) -> Dict[str, Any]:
     except MirrorsBlockedError:
         latency_ms = int((time.monotonic() - t0) * 1000)
         return {
-            "site": adapter.SITE_KEY,
-            "name": adapter.SITE_NAME,
+            "site": site_key,
+            "name": site_name,
             "available": False,
             "status": "blocked",
             "reason": "All mirrors unreachable",
@@ -149,8 +181,8 @@ async def probe_site(site: str, timeout: float = 7.0) -> Dict[str, Any]:
     except asyncio.TimeoutError:
         latency_ms = int((time.monotonic() - t0) * 1000)
         return {
-            "site": adapter.SITE_KEY,
-            "name": adapter.SITE_NAME,
+            "site": site_key,
+            "name": site_name,
             "available": False,
             "status": "timeout",
             "reason": "Timed out",
@@ -159,8 +191,8 @@ async def probe_site(site: str, timeout: float = 7.0) -> Dict[str, Any]:
     except Exception as exc:
         latency_ms = int((time.monotonic() - t0) * 1000)
         return {
-            "site": adapter.SITE_KEY,
-            "name": adapter.SITE_NAME,
+            "site": site_key,
+            "name": site_name,
             "available": False,
             "status": "error",
             "reason": str(exc) or "Unavailable",

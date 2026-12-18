@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, FolderOpen, Pause, Play, RotateCcw, X } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import type { DownloadState, DownloadSummary } from '../../shared/ipc';
+import type { JobTelemetry } from '../../shared/ws-protocol';
 import { useTelemetryStore } from '../stores/telemetry-store';
 import { DownloadRow } from './DownloadRow';
 
@@ -47,7 +49,24 @@ export const AlbumDownloadRow = React.memo(function AlbumDownloadRow({
   onOpenFolder,
 }: AlbumDownloadRowProps): React.ReactElement {
   const [expanded, setExpanded] = useState(false);
-  const telemetryMap = useTelemetryStore((s) => s.jobs);
+
+  const activeJobIds = useMemo(
+    () =>
+      jobs
+        .filter((j) => j.state !== 'completed' && j.state !== 'cancelled')
+        .map((j) => j.id),
+    [jobs]
+  );
+
+  const telemetryMap = useTelemetryStore(
+    useShallow((s) => {
+      const subset: Record<string, JobTelemetry | undefined> = {};
+      for (const id of activeJobIds) {
+        subset[id] = s.jobs[id];
+      }
+      return subset;
+    })
+  );
 
   const stats = useMemo(() => {
     let completed = 0;
@@ -295,11 +314,13 @@ export const AlbumDownloadRow = React.memo(function AlbumDownloadRow({
       >
         <div
           style={{
-            width: `${stats.percent}%`,
+            width: '100%',
             height: '100%',
             borderRadius: 9999,
             background: STATE_COLORS[stats.overallState] ?? 'var(--accent-cobalt)',
-            transition: 'width 120ms linear',
+            transform: `scaleX(${stats.percent / 100})`,
+            transformOrigin: 'left',
+            transition: 'transform 120ms linear',
           }}
         />
       </div>

@@ -292,12 +292,20 @@ export function CategoryBrowseView({
   const activeQueries = isSearching ? searchQueries : browseQueries;
   const activeTargetSites = isSearching ? searchTargetSites : browseTargetSites;
 
+  const activeQueriesSig = `${isSearching ? 's' : 'b'}|${activeQueries
+    .map(
+      (q, idx) =>
+        `${activeTargetSites[idx] ?? ''}:${q.dataUpdatedAt}:${q.data ? q.data.items.length : -1}:${q.data?.items[0]?.url ?? ''}`
+    )
+    .join('|')}`;
+
   const activeBrowseItems = useMemo(() => {
     const lists = activeQueries
       .map((q) => q.data?.items)
       .filter((items): items is VideoCard[] => Array.isArray(items) && items.length > 0);
     return lists.length === 1 ? lists[0] : interleaveLists(lists);
-  }, [activeQueries]);
+    // activeQueries is a fresh array from useQueries each render; activeQueriesSig tracks actual data changes.
+  }, [activeQueriesSig]);
 
   const isVerifyingCurrentSite = Boolean(verifyingSite && site === verifyingSite);
   const hasMore = activeQueries.some((q) => q.data?.has_more);
@@ -352,31 +360,6 @@ export function CategoryBrowseView({
     browseQueries,
     effectiveCategoryUrl,
     queryClient,
-  ]);
-
-  useEffect(() => {
-    if (
-      showCenterAvailabilityCard ||
-      !isActive ||
-      isSearching ||
-      !sidecarReady ||
-      !hasMore ||
-      isInitialLoading
-    ) {
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      prefetchNextPage();
-    }, 350);
-    return () => window.clearTimeout(timer);
-  }, [
-    showCenterAvailabilityCard,
-    isActive,
-    isSearching,
-    sidecarReady,
-    hasMore,
-    isInitialLoading,
-    prefetchNextPage,
   ]);
 
   if (sites.length === 0) {
@@ -671,6 +654,7 @@ export function CategoryBrowseView({
           onOpen={onOpenVideo}
           onDownload={onDownloadVideo}
           onCancelDownload={onCancelDownload}
+          onNearEnd={prefetchNextPage}
           scrollResetKey={`${category}|${site}|${effectiveCategoryUrl}|${debouncedSearch}|${page}|${resetNonce}`}
           emptyMessage={
             isVerifyingCurrentSite

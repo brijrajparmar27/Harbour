@@ -125,6 +125,17 @@ export class ThumbCacheManager {
     }
   }
 
+  private async serveCachedFile(filePath: string): Promise<Response> {
+    const res = await net.fetch(pathToFileURL(filePath).toString());
+    const headers = new Headers(res.headers);
+    headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+    return new Response(res.body, {
+      status: res.status,
+      statusText: res.statusText,
+      headers,
+    });
+  }
+
   async handleRequest(request: Request): Promise<Response> {
     const parsed = parseThumbUrl(request.url);
     if (!parsed) {
@@ -134,7 +145,7 @@ export class ThumbCacheManager {
 
     const cachedPath = await this.resolveCachedFile(hash);
     if (cachedPath) {
-      return net.fetch(pathToFileURL(cachedPath).toString());
+      return this.serveCachedFile(cachedPath);
     }
 
     if (request.signal.aborted) {
@@ -152,7 +163,7 @@ export class ThumbCacheManager {
       if (request.signal.aborted) {
         return new Response('Aborted', { status: 499 });
       }
-      return net.fetch(pathToFileURL(filePath).toString());
+      return this.serveCachedFile(filePath);
     } catch (err) {
       if (request.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
         return new Response('Aborted', { status: 499 });

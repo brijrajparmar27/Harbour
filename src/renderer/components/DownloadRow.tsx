@@ -171,11 +171,13 @@ export const DownloadRow = React.memo(function DownloadRow({
       >
         <div
           style={{
-            width: indeterminate ? '35%' : `${clampedPct}%`,
+            width: '100%',
             height: '100%',
             borderRadius: 9999,
             background: STATE_COLORS[job.state] ?? 'var(--accent-cobalt)',
-            transition: 'width 120ms linear',
+            transform: `scaleX(${indeterminate ? 0.35 : clampedPct / 100})`,
+            transformOrigin: 'left',
+            transition: 'transform 120ms linear',
           }}
         />
       </div>

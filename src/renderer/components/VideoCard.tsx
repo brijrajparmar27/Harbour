@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Bookmark, Check, Download, RotateCcw } from 'lucide-react';
 import type { DownloadSummary, VideoCard as VideoCardData } from '../../shared/ipc';
 import { useTelemetryStore } from '../stores/telemetry-store';
@@ -14,11 +14,28 @@ interface VideoCardProps {
   onCancelDownload?: (download: DownloadSummary) => void;
 }
 
+const ESCAPE_REGEXP_CHARS = /[.*+?^${}()|[\]\\]/g;
+const MULTI_SPACE_RE = /\s{2,}/g;
+const CODE_PATTERN_CACHE = new Map<string, RegExp>();
+
+function getCodePattern(code: string): RegExp {
+  const key = code.toLowerCase();
+  let pattern = CODE_PATTERN_CACHE.get(key);
+  if (!pattern) {
+    if (CODE_PATTERN_CACHE.size >= 500) {
+      CODE_PATTERN_CACHE.clear();
+    }
+    const escaped = code.replace(ESCAPE_REGEXP_CHARS, '\\$&');
+    pattern = new RegExp(`(?:^|\\s)[\\[\\(]?${escaped}[\\]\\)]?(?:\\s*[-:|]?\\s*|\\s+|$)`, 'gi');
+    CODE_PATTERN_CACHE.set(key, pattern);
+  }
+  pattern.lastIndex = 0;
+  return pattern;
+}
+
 function stripCodeFromTitle(title: string, code?: string): string {
   if (!code) return title;
-  const escaped = code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const pattern = new RegExp(`(?:^|\\s)[\\[\\(]?${escaped}[\\]\\)]?(?:\\s*[-:|]?\\s*|\\s+|$)`, 'gi');
-  const cleaned = title.replace(pattern, ' ').replace(/\s{2,}/g, ' ').trim();
+  const cleaned = title.replace(getCodePattern(code), ' ').replace(MULTI_SPACE_RE, ' ').trim();
   return cleaned || title;
 }
 
@@ -33,16 +50,26 @@ export const VideoCard = React.memo(function VideoCard({
   onCancelDownload,
 }: VideoCardProps): React.ReactElement {
   const telemetry = useTelemetryStore((s) => (download ? s.jobs[download.id] : undefined));
-  const displayTitle = stripCodeFromTitle(item.title, item.code);
+  const displayTitle = useMemo(
+    () => stripCodeFromTitle(item.title, item.code),
+    [item.title, item.code]
+  );
   const imgRef = useRef<HTMLImageElement | null>(null);
-  const [imgLoaded, setImgLoaded] = useState(false);
+  const [imgState, setImgState] = useState<{ loaded: boolean; animate: boolean }>({
+    loaded: true,
+    animate: false,
+  });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = imgRef.current;
+    if (!item.thumbnail) {
+      setImgState((prev) => (!prev.loaded || prev.animate ? { loaded: true, animate: false } : prev));
+      return;
+    }
     if (el && el.complete && el.naturalWidth > 0) {
-      setImgLoaded(true);
+      setImgState((prev) => (!prev.loaded || prev.animate ? { loaded: true, animate: false } : prev));
     } else {
-      setImgLoaded(false);
+      setImgState((prev) => (prev.loaded || !prev.animate ? { loaded: false, animate: true } : prev));
     }
   }, [item.thumbnail]);
 
@@ -165,12 +192,11 @@ export const VideoCard = React.memo(function VideoCard({
           <span
             style={{
               position: 'absolute',
-              top: 0,
-              left: 0,
-              bottom: 0,
-              width: `${clampedPct}%`,
+              inset: 0,
+              transform: `scaleX(${clampedPct / 100})`,
+              transformOrigin: 'left',
               background: isPaused ? 'rgba(217, 119, 6, 0.22)' : 'rgba(63, 91, 221, 0.22)',
-              transition: 'width 150ms linear',
+              transition: 'transform 150ms linear',
               pointerEvents: 'none',
             }}
           />
@@ -212,15 +238,15 @@ export const VideoCard = React.memo(function VideoCard({
             alt={item.title}
             loading="lazy"
             decoding="async"
-            onLoad={() => setImgLoaded(true)}
-            onError={() => setImgLoaded(true)}
+            onLoad={() => setImgState((prev) => (prev.loaded ? prev : { ...prev, loaded: true }))}
+            onError={() => setImgState((prev) => (prev.loaded ? prev : { ...prev, loaded: true }))}
             style={{
               width: '100%',
               height: '100%',
               objectFit: 'cover',
               display: 'block',
-              opacity: imgLoaded ? 1 : 0,
-              transition: 'opacity 180ms ease-out',
+              opacity: imgState.loaded ? 1 : 0,
+              transition: imgState.animate ? 'opacity 180ms ease-out' : 'none',
             }}
           />
         ) : (
@@ -248,8 +274,7 @@ export const VideoCard = React.memo(function VideoCard({
               right: 8,
               padding: '3px 8px',
               borderRadius: 9999,
-              background: 'rgba(11, 11, 15, 0.72)',
-              backdropFilter: 'blur(8px)',
+              background: 'rgba(11, 11, 15, 0.84)',
               color: '#ffffff',
               fontSize: 11,
               fontWeight: 600,
@@ -273,7 +298,7 @@ export const VideoCard = React.memo(function VideoCard({
             WebkitLineClamp: 2,
             WebkitBoxOrient: 'vertical',
             overflow: 'hidden',
-            minHeight: 37,
+            height: 38,
           }}
         >
           {item.code && (
@@ -293,7 +318,7 @@ export const VideoCard = React.memo(function VideoCard({
           <span>{displayTitle}</span>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, minHeight: 30 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
             {showPlatform && item.site_name && (
               <span

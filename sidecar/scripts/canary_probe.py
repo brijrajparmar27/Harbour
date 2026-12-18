@@ -12,14 +12,14 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 SIDECAR_DIR = Path(__file__).resolve().parents[1]
 if str(SIDECAR_DIR) not in sys.path:
     sys.path.insert(0, str(SIDECAR_DIR))
 
 from http_pools import DEFAULT_USER_AGENT, bulk_pool, interactive_pool  # noqa: E402
-from sites import coomer, erome, registry, url_handlers  # noqa: E402
+from sites import coomer, erome, indiansexstories3_albums, registry, url_handlers  # noqa: E402
 from sites.crawler_utils import CfChallengeRequiredError, MirrorsBlockedError  # noqa: E402
 from sites.manifest import SITE_MANIFESTS, SiteManifest, canonical_site_key, get_manifest  # noqa: E402
 
@@ -180,10 +180,15 @@ async def probe_video_site(manifest: SiteManifest, timeout: float) -> ProbeOutco
         )
 
 
-async def probe_erome(manifest: SiteManifest, timeout: float) -> ProbeOutcome:
+async def _probe_gallery_album_site(
+    manifest: SiteManifest,
+    browse_fn: Callable[[str, int], Awaitable[Dict[str, Any]]],
+    fetch_album_fn: Callable[[str], Awaitable[Dict[str, Any]]],
+    timeout: float,
+) -> ProbeOutcome:
     t0 = time.monotonic()
     try:
-        feed = await asyncio.wait_for(erome.browse_feed("", 1), timeout=timeout)
+        feed = await asyncio.wait_for(browse_fn("", 1), timeout=timeout)
         albums = feed.get("items") or []
         if not albums:
             return ProbeOutcome(
@@ -193,7 +198,7 @@ async def probe_erome(manifest: SiteManifest, timeout: float) -> ProbeOutcome:
                 latency_ms=int((time.monotonic() - t0) * 1000),
                 details="browse_feed(page=1) returned 0 albums",
             )
-        detail = await asyncio.wait_for(erome.fetch_album(albums[0]["url"]), timeout=timeout)
+        detail = await asyncio.wait_for(fetch_album_fn(albums[0]["url"]), timeout=timeout)
         items = detail.get("items") or []
         if not items:
             return ProbeOutcome(
@@ -221,6 +226,14 @@ async def probe_erome(manifest: SiteManifest, timeout: float) -> ProbeOutcome:
             latency_ms=int((time.monotonic() - t0) * 1000),
             details=f"CF_CHALLENGE_REQUIRED ({exc.host})",
         )
+    except MirrorsBlockedError as exc:
+        return ProbeOutcome(
+            site=manifest.key,
+            kind=manifest.kind,
+            status="FAIL",
+            latency_ms=int((time.monotonic() - t0) * 1000),
+            details=f"MIRRORS_BLOCKED ({exc})",
+        )
     except Exception as exc:
         return ProbeOutcome(
             site=manifest.key,
@@ -229,6 +242,21 @@ async def probe_erome(manifest: SiteManifest, timeout: float) -> ProbeOutcome:
             latency_ms=int((time.monotonic() - t0) * 1000),
             details=f"{type(exc).__name__}: {exc}",
         )
+
+
+async def probe_erome(manifest: SiteManifest, timeout: float) -> ProbeOutcome:
+    return await _probe_gallery_album_site(
+        manifest, erome.browse_feed, erome.fetch_album, timeout
+    )
+
+
+async def probe_iss3_albums(manifest: SiteManifest, timeout: float) -> ProbeOutcome:
+    return await _probe_gallery_album_site(
+        manifest,
+        indiansexstories3_albums.browse_feed,
+        indiansexstories3_albums.fetch_album,
+        timeout,
+    )
 
 
 async def probe_coomer(manifest: SiteManifest, timeout: float) -> ProbeOutcome:
@@ -303,6 +331,8 @@ async def run_probes(manifests: List[SiteManifest], timeout: float) -> List[Prob
                         return await asyncio.wait_for(probe_erome(m, timeout), timeout=site_deadline)
                     if m.key == "coomer":
                         return await asyncio.wait_for(probe_coomer(m, timeout), timeout=site_deadline)
+                    if m.key == "indiansexstories3_albums":
+                        return await asyncio.wait_for(probe_iss3_albums(m, timeout), timeout=site_deadline)
                     return ProbeOutcome(m.key, m.kind, "SKIP", 0, "No album canary handler")
                 return await asyncio.wait_for(probe_video_site(m, timeout), timeout=site_deadline)
             except asyncio.TimeoutError:
