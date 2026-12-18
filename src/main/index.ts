@@ -43,6 +43,7 @@ import { HanimeTvWorkerHost, resolveHanimeVendorPath } from './extractors/hanime
 import { QueueManager } from './jobs/queue-manager';
 import { registerCoomerIpcHandlers } from './coomer/coomer-ipc';
 import { registerEromeIpcHandlers } from './erome/erome-ipc';
+import { registerIss3AlbumsIpcHandlers } from './iss3/iss3-albums-ipc';
 import { launchExternalPlayer } from './media/external-player';
 import { buildThumbUrl, registerThumbProtocol, ThumbCacheManager } from './media/thumb-protocol';
 import { SidecarSupervisor } from './sidecar/supervisor';
@@ -641,6 +642,11 @@ app.whenReady().then(() => {
     runWithCfRetry,
   });
   registerCoomerIpcHandlers({
+    ipcMain,
+    getSupervisor: () => supervisor,
+    runWithCfRetry,
+  });
+  registerIss3AlbumsIpcHandlers({
     ipcMain,
     getSupervisor: () => supervisor,
     runWithCfRetry,

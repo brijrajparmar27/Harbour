@@ -30,6 +30,7 @@ import { TitleBar } from './components/ui/TitleBar';
 import { CoomerPage } from './pages/CoomerPage';
 import { DownloadsPage } from './pages/DownloadsPage';
 import { EromePage } from './pages/EromePage';
+import { Iss3AlbumsPage } from './pages/Iss3AlbumsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { VideoPlayerPage } from './pages/VideoPlayerPage';
 import { useTelemetryStore } from './stores/telemetry-store';
@@ -96,6 +97,7 @@ const VIDEO_CATEGORY_LABELS: Record<VideoCategoryTab, string> = {
   jav: 'Jav',
   hentai: 'Hentai',
   classic: 'Classic',
+  desi: 'Desi',
 };
 
 export function App(): React.ReactElement {
@@ -125,8 +127,9 @@ export function App(): React.ReactElement {
     jav: createDefaultCategoryTabState(),
     hentai: createDefaultCategoryTabState(),
     classic: createDefaultCategoryTabState(),
+    desi: createDefaultCategoryTabState(),
   });
-  const [albumSite, setAlbumSite] = useState<'erome' | 'coomer'>('erome');
+  const [albumSite, setAlbumSite] = useState<'erome' | 'coomer' | 'indiansexstories3_albums'>('erome');
 
   const [downloads, setDownloads] = useState<DownloadSummary[]>([]);
   const [previewVideo, setPreviewVideo] = useState<VideoCard | null>(null);
@@ -277,7 +280,7 @@ export function App(): React.ReactElement {
     if (enabledAlbumSites.length === 0) return;
     if (!enabledAlbumSites.some((s) => s.key === albumSite)) {
       const firstKey = enabledAlbumSites[0].key;
-      if (firstKey === 'erome' || firstKey === 'coomer') {
+      if (firstKey === 'erome' || firstKey === 'coomer' || firstKey === 'indiansexstories3_albums') {
         setAlbumSite(firstKey);
       }
     }
@@ -675,7 +678,7 @@ export function App(): React.ReactElement {
             />
           )}
 
-          {(tab === 'jav' || tab === 'hentai' || tab === 'classic') && (
+          {(tab === 'jav' || tab === 'hentai' || tab === 'classic' || tab === 'desi') && (
             <div
               style={{
                 display: previewVideo ? 'none' : 'flex',
@@ -732,7 +735,11 @@ export function App(): React.ReactElement {
                       key={s.key}
                       type="button"
                       onClick={() => {
-                        if (s.key === 'erome' || s.key === 'coomer') {
+                        if (
+                          s.key === 'erome' ||
+                          s.key === 'coomer' ||
+                          s.key === 'indiansexstories3_albums'
+                        ) {
                           setAlbumSite(s.key);
                         }
                       }}
@@ -828,60 +835,28 @@ export function App(): React.ReactElement {
                 homeResetNonce={coomerResetNonce}
               />
             </div>
-          </div>
 
-          {tab === 'desi' && !previewVideo && (
             <div
               style={{
+                display: activeAlbumSite === 'indiansexstories3_albums' ? 'flex' : 'none',
                 flex: 1,
                 minHeight: 0,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                padding: 24,
               }}
             >
-              <div
-                className="card-theme smooth-corners"
-                style={{
-                  maxWidth: 440,
-                  width: '100%',
-                  padding: '32px 28px',
-                  borderRadius: 24,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  alignItems: 'center',
-                  textAlign: 'center',
-                  gap: 14,
-                }}
-              >
-                <div
-                  style={{
-                    width: 52,
-                    height: 52,
-                    borderRadius: 16,
-                    background: 'rgba(63, 91, 221, 0.14)',
-                    color: 'var(--accent-cobalt)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                >
-                  <Tv size={24} />
-                </div>
-                <span className="pill-base pill-info" style={{ fontSize: 11.5, fontWeight: 600 }}>
-                  Coming Soon
-                </span>
-                <h2 style={{ margin: 0, fontSize: 20, fontWeight: 700, color: 'var(--text-primary)' }}>
-                  Desi Sources
-                </h2>
-                <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.6, color: 'var(--text-secondary)' }}>
-                  Dedicated regional platforms for this category are planned and will appear here
-                  once added.
-                </p>
-              </div>
+              <Iss3AlbumsPage
+                isActive={
+                  tab === 'albums' &&
+                  activeAlbumSite === 'indiansexstories3_albums' &&
+                  !previewVideo
+                }
+                sidecarReady={sidecarReady}
+                downloadsByUrl={downloadsByUrl}
+                onEnqueueItems={handleEnqueueItems}
+                onCancelDownload={handleCancelDownload}
+                homeResetNonce={coomerResetNonce}
+              />
             </div>
-          )}
+          </div>
 
           {tab === 'downloads' && !previewVideo && (
             <DownloadsPage

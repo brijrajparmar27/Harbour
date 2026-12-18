@@ -57,10 +57,28 @@ class RuntimeConfigStore:
             return {"proxies": {"http": url, "https": url}}
         return {}
 
+    def _host_allows_site_fallback(self, key_l: str, host_l: str) -> bool:
+        if not host_l:
+            return True
+        if not key_l:
+            return False
+        if site_key_from_host(host_l) == key_l:
+            return True
+        host_no_port = host_l.split(":", 1)[0]
+        manifest = get_manifest(key_l)
+        if manifest is not None:
+            for mirror in manifest.mirrors:
+                m_l = mirror.strip().lower()
+                if m_l and (host_no_port == m_l or host_no_port.endswith(f".{m_l}")):
+                    return True
+        return False
+
     def get_cf_override(self, site_key: str, host: str) -> Optional[Dict[str, Any]]:
         host_l = (host or "").strip().lower()
         key_l = (site_key or "").strip().lower()
-        sess = self.sessions_by_host.get(host_l) or self.sessions_by_key.get(key_l)
+        sess = self.sessions_by_host.get(host_l)
+        if sess is None and self._host_allows_site_fallback(key_l, host_l):
+            sess = self.sessions_by_key.get(key_l)
         if not sess:
             return None
         cf_clearance = str(sess.get("cf_clearance") or "").strip()

@@ -1,4 +1,5 @@
 import asyncio
+import functools
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Optional, TypeVar
 
@@ -11,9 +12,11 @@ _cpu_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="harbour-cpu")
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
 
-async def run_cpu(fn: Callable[..., T], *args: Any) -> T:
+async def run_cpu(fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
     """Offload CPU-bound work (lxml parsing, AES, TS header scan) off the event loop."""
     loop = asyncio.get_running_loop()
+    if kwargs:
+        return await loop.run_in_executor(_cpu_pool, functools.partial(fn, *args, **kwargs))
     return await loop.run_in_executor(_cpu_pool, fn, *args)
 
 

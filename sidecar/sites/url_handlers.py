@@ -9,7 +9,7 @@ from bs4 import BeautifulSoup
 from curl_cffi import CurlHttpVersion
 
 from cpu_pool import run_cpu
-from http_pools import DEFAULT_USER_AGENT, host_limiter, interactive_pool
+from http_pools import DEFAULT_USER_AGENT, host_limiter, interactive_pool, runtime_config
 from sites.aylo_utils import resolve_aylo_media
 from sites.crawler_utils import (
     CfChallengeRequiredError,
@@ -18,10 +18,12 @@ from sites.crawler_utils import (
     is_cf_interstitial,
     select_mp4_source,
     site_key_from_url,
+    swap_host,
     unpack_js_eval,
 )
 from sites.hanimetv import _load_catalog as load_hanimetv_catalog
 from sites.kvs_utils import extract_kt_player_flashvars, extract_kvs_sources
+from sites.wpscript_utils import extract_videojs_or_jsonld_mp4
 
 HanimeTvRequester = Callable[[str], Awaitable[List[Dict[str, Any]]]]
 
@@ -915,6 +917,446 @@ async def _resolve_javbangers(url: str, resolution_pref: str) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# 6e-bis. IndianSexStories3 & DesiTales2 (Desi KVS sites)
+# ---------------------------------------------------------------------------
+
+_ISS3_WATCH_RE = re.compile(
+    r"^https?://(?:www\.)?indiansexstories3\.com/videos/"
+    r"(?!(?:latest-updates|top-rated|most-popular|categories|category|search|tags)/?(?:[?#].*)?$)"
+    r"(?![^/?#]+\.php(?:[/?#]|$))"
+    r"[^/?#]+/?(?:[?#].*)?$",
+    re.IGNORECASE,
+)
+
+_DESITALES2_WATCH_RE = re.compile(
+    r"^https?://(?:www\.)?desitales2\.com/videos/"
+    r"(?!(?:latest-updates|top-rated|most-popular|categories|category|search|tags)/?(?:[?#].*)?$)"
+    r"(?![^/?#]+\.php(?:[/?#]|$))"
+    r"[^/?#]+/?(?:[?#].*)?$",
+    re.IGNORECASE,
+)
+
+
+def _extract_jsonld_content_url(soup: BeautifulSoup) -> Optional[str]:
+    for script in soup.select('script[type="application/ld+json"]'):
+        raw = script.string or script.get_text() or ""
+        if not raw.strip():
+            continue
+        try:
+            data = json.loads(raw)
+        except Exception:
+            continue
+        items = data if isinstance(data, list) else [data]
+        for obj in items:
+            if isinstance(obj, dict):
+                cu = str(obj.get("contentUrl") or "").strip()
+                if cu.startswith(("http://", "https://")):
+                    return cu
+    return None
+
+
+async def _resolve_desi_kvs(
+    url: str,
+    *,
+    site_key: str,
+    site_name: str,
+    default_host: str,
+    resolution_pref: str,
+    referer_from_item: bool = False,
+    jsonld_fallback: bool = False,
+) -> Dict[str, Any]:
+    def _validate(resp: Any) -> bool:
+        if getattr(resp, "status_code", 0) != 200 or is_cf_interstitial(resp):
+            return False
+        return "/404.php" not in str(getattr(resp, "url", "") or "").lower()
+
+    resp, host, reason = await fetch_with_mirrors(
+        url,
+        site_key,
+        _validate,
+        timeout=20.0,
+        headers_factory=lambda h: {"Referer": f"https://{h}/"},
+    )
+    if reason == "blocked":
+        raise MirrorsBlockedError(url)
+    if reason != "ok" or resp is None:
+        raise ValueError(f"Failed to load {site_name} watch page: {url}")
+
+    resolved_host = host or default_host
+    base = f"https://{resolved_host}"
+    item_url = str(getattr(resp, "url", "") or url)
+    soup = await run_cpu(BeautifulSoup, resp.content, "lxml")
+    title, thumb = _extract_html_title_thumb(soup, f"{site_name} Video")
+    fv = extract_kt_player_flashvars(resp.text)
+    if not title or title == f"{site_name} Video":
+        title = _clean_text(fv.get("video_title") or f"{site_name} Video")
+    if not thumb:
+        thumb = str(fv.get("preview_url") or "").strip()
+
+    hls_sources, mp4_sources = extract_kvs_sources(resp.text, base_url=base)
+    selected_mp4 = select_mp4_source(mp4_sources, resolution_pref) if mp4_sources else None
+    hls_url = hls_sources[0]["url"] if hls_sources else None
+    direct_url = selected_mp4["url"] if selected_mp4 else None
+
+    if not direct_url and not hls_url and jsonld_fallback:
+        direct_url = _extract_jsonld_content_url(soup)
+
+    if not direct_url and not hls_url:
+        raise ValueError(f"No playable stream found on {site_name}: {url}")
+
+    return {
+        "site_key": site_key,
+        "site_name": site_name,
+        "title": title,
+        "thumbnail": thumb,
+        "m3u8_url": hls_url if not direct_url else None,
+        "direct_url": direct_url,
+        "headers": {"Referer": item_url if referer_from_item else f"https://{resolved_host}/"},
+        "needs_fake_header_strip": False,
+    }
+
+
+async def _resolve_indiansexstories3(url: str, resolution_pref: str) -> Dict[str, Any]:
+    return await _resolve_desi_kvs(
+        url,
+        site_key="indiansexstories3",
+        site_name="IndianSexStories3",
+        default_host="www.indiansexstories3.com",
+        resolution_pref=resolution_pref,
+        referer_from_item=False,
+        jsonld_fallback=False,
+    )
+
+
+async def _resolve_desitales2(url: str, resolution_pref: str) -> Dict[str, Any]:
+    return await _resolve_desi_kvs(
+        url,
+        site_key="desitales2",
+        site_name="DesiTales2",
+        default_host="www.desitales2.com",
+        resolution_pref=resolution_pref,
+        referer_from_item=True,
+        jsonld_fallback=True,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 6e-ter. MasaHub & FSIBlog (Desi WP-Script sites)
+# ---------------------------------------------------------------------------
+
+_MASAHUB_WATCH_RE = re.compile(
+    r"^https?://(?:www\.)?masahub\.fyi/"
+    r"(?!$|page/|category/|tag/|tags/|actor/|actors/|pornstar/|pornstars/|wp-|feed/|\?)"
+    r"(?![^?#]*\.php(?:[/?#]|$))"
+    r"[^?#]+/?(?:[?#].*)?$",
+    re.IGNORECASE,
+)
+
+_FSIBLOG_WATCH_RE = re.compile(
+    r"^https?://(?:www\.)?fsiblog\.post\.in/"
+    r"(?!$|page/|category/|tag/|tags/|actor/|actors/|pornstar/|pornstars/|wp-|feed/|\?)"
+    r"(?![^?#]*\.php(?:[/?#]|$))"
+    r"[^?#]+/?(?:[?#].*)?$",
+    re.IGNORECASE,
+)
+
+_LULUSTREAM_HOST_RE = re.compile(r"(?:^|\.)lulu(?:vido|vid|stream|vdo)\.[a-z0-9]+$", re.IGNORECASE)
+_EMBED_M3U8_RE = re.compile(r"""https?://[^\s'"\\<>]+\.m3u8(?:[^\s'"\\<>]*)?""", re.IGNORECASE)
+_EMBED_MP4_RE = re.compile(r"""https?://[^\s'"\\<>]+\.mp4(?:[^\s'"\\<>]*)?""", re.IGNORECASE)
+
+
+def _extract_jsonld_embed_urls(soup: BeautifulSoup, base_url: str) -> List[str]:
+    urls: List[str] = []
+    for script in soup.select('script[type="application/ld+json"]'):
+        raw = script.string or script.get_text() or ""
+        if not raw.strip():
+            continue
+        try:
+            data = json.loads(raw)
+        except Exception:
+            continue
+        objs = data if isinstance(data, list) else [data]
+        for obj in objs:
+            if not isinstance(obj, dict):
+                continue
+            candidates = [obj]
+            if isinstance(obj.get("@graph"), list):
+                candidates.extend(x for x in obj["@graph"] if isinstance(x, dict))
+            for item in candidates:
+                for key in ("embedUrl", "contentUrl"):
+                    val = str(item.get(key) or "").strip()
+                    if val and not val.startswith(("data:", "#", "javascript:")):
+                        urls.append(urljoin(base_url, val))
+    return urls
+
+
+def _extract_lulustream_media(html_text: str) -> Tuple[Optional[str], Optional[str]]:
+    if not html_text:
+        return None, None
+    candidates: List[str] = []
+    for script in re.findall(r"<script[^>]*>(.*?)</script>", html_text, re.DOTALL | re.IGNORECASE):
+        if "eval(function(p,a,c,k,e,d)" in script:
+            unpacked = unpack_js_eval(script)
+            if unpacked:
+                candidates.append(unpacked)
+        candidates.append(script)
+    candidates.append(html_text)
+
+    m3u8_url: Optional[str] = None
+    mp4_url: Optional[str] = None
+    for blob in candidates:
+        normalized = blob.replace("\\/", "/")
+        if not m3u8_url:
+            m = _EMBED_M3U8_RE.search(normalized)
+            if m:
+                m3u8_url = m.group(0)
+        if not mp4_url:
+            m = _EMBED_MP4_RE.search(normalized)
+            if m:
+                mp4_url = m.group(0)
+        if m3u8_url:
+            break
+    return m3u8_url, mp4_url
+
+
+async def _resolve_masahub(url: str) -> Dict[str, Any]:
+    def _validate(resp: Any) -> bool:
+        return getattr(resp, "status_code", 0) == 200 and not is_cf_interstitial(resp)
+
+    resp, _host, reason = await fetch_with_mirrors(
+        url,
+        "masahub",
+        _validate,
+        timeout=20.0,
+        headers_factory=lambda h: {"Referer": f"https://{h}/"},
+    )
+    if reason == "blocked":
+        raise MirrorsBlockedError(url)
+    if reason != "ok" or resp is None:
+        raise ValueError(f"Failed to load MasaHub watch page: {url}")
+
+    item_url = str(getattr(resp, "url", "") or url)
+    soup = await run_cpu(BeautifulSoup, resp.content, "lxml")
+    title, thumb = _extract_html_title_thumb(soup, "MasaHub Video")
+    direct_url = extract_videojs_or_jsonld_mp4(resp.text, base_url=item_url)
+    if not direct_url:
+        raise ValueError(f"No playable stream found on MasaHub: {url}")
+
+    return {
+        "site_key": "masahub",
+        "site_name": "MasaHub",
+        "title": title,
+        "thumbnail": thumb,
+        "m3u8_url": None,
+        "direct_url": direct_url,
+        "headers": {"Referer": item_url},
+        "needs_fake_header_strip": False,
+    }
+
+
+async def _resolve_fsiblog(url: str) -> Dict[str, Any]:
+    def _validate(resp: Any) -> bool:
+        return getattr(resp, "status_code", 0) == 200 and not is_cf_interstitial(resp)
+
+    resp, _host, reason = await fetch_with_mirrors(
+        url,
+        "fsiblog",
+        _validate,
+        timeout=20.0,
+        headers_factory=lambda h: {"Referer": f"https://{h}/"},
+    )
+    if reason == "blocked":
+        raise MirrorsBlockedError(url)
+    if reason != "ok" or resp is None:
+        raise ValueError(f"Failed to load FSIBlog watch page: {url}")
+
+    item_url = str(getattr(resp, "url", "") or url)
+    soup = await run_cpu(BeautifulSoup, resp.content, "lxml")
+    title, thumb = _extract_html_title_thumb(soup, "FSIBlog Video")
+
+    direct_mp4 = extract_videojs_or_jsonld_mp4(resp.text, base_url=item_url)
+    if direct_mp4:
+        return {
+            "site_key": "fsiblog",
+            "site_name": "FSIBlog",
+            "title": title,
+            "thumbnail": thumb,
+            "m3u8_url": None,
+            "direct_url": direct_mp4,
+            "headers": {"Referer": item_url},
+            "needs_fake_header_strip": False,
+        }
+
+    embed_urls: List[str] = []
+    seen_embeds = set()
+    for iframe in soup.select("iframe"):
+        raw = (iframe.get("src") or iframe.get("data-src") or "").strip()
+        if not raw or raw.startswith(("about:", "data:", "#", "javascript:")):
+            continue
+        full = urljoin(item_url, raw)
+        if full not in seen_embeds:
+            seen_embeds.add(full)
+            embed_urls.append(full)
+    for extra in _extract_jsonld_embed_urls(soup, item_url):
+        if extra not in seen_embeds:
+            seen_embeds.add(extra)
+            embed_urls.append(extra)
+
+    for embed_url in embed_urls:
+        host = (urlsplit(embed_url).hostname or "").lower()
+        if not _LULUSTREAM_HOST_RE.search(host):
+            continue
+
+        candidates = [embed_url]
+        if host != "luluvido.com":
+            candidates.append(swap_host(embed_url, "luluvido.com"))
+
+        for target_embed in candidates:
+            embed_host = (urlsplit(target_embed).hostname or "").lower()
+            hdrs: Dict[str, str] = {
+                "Referer": item_url,
+                "User-Agent": DEFAULT_USER_AGENT,
+            }
+            cookies: Optional[Dict[str, str]] = None
+            ov = runtime_config.get_cf_override("fsiblog", embed_host)
+            if ov:
+                if ov.get("user_agent"):
+                    hdrs["User-Agent"] = ov["user_agent"]
+                cookies = ov.get("cookies") or None
+
+            try:
+                async with host_limiter.acquire(target_embed):
+                    emb_resp = await interactive_pool.get(
+                        target_embed,
+                        headers=hdrs,
+                        cookies=cookies,
+                        timeout=15.0,
+                    )
+            except Exception:
+                continue
+
+            if is_cf_interstitial(emb_resp):
+                raise CfChallengeRequiredError(embed_host, target_embed)
+            if getattr(emb_resp, "status_code", 0) != 200:
+                continue
+
+            m3u8_url, mp4_url = _extract_lulustream_media(getattr(emb_resp, "text", "") or "")
+            if m3u8_url or mp4_url:
+                return {
+                    "site_key": "fsiblog",
+                    "site_name": "FSIBlog",
+                    "title": title,
+                    "thumbnail": thumb,
+                    "m3u8_url": m3u8_url,
+                    "direct_url": None if m3u8_url else mp4_url,
+                    "headers": {
+                        "Referer": f"https://{embed_host}/",
+                        "Origin": f"https://{embed_host}",
+                    },
+                    "needs_fake_header_strip": False,
+                }
+
+    raise ValueError("Embed host unavailable or unsupported")
+
+
+# ---------------------------------------------------------------------------
+# 6e-quater. MyDesi2 (Custom WordPress video site)
+# ---------------------------------------------------------------------------
+
+_MYDESI2_WATCH_RE = re.compile(
+    r"^https?://(?:www\.)?mydesi2\.net/"
+    r"(?!$|page/|category/|tag/|tags/|actor/|actors/|pornstar/|pornstars/|wp-|feed/|\?)"
+    r"(?![^?#]*\.php(?:[/?#]|$))"
+    r"[^?#]+/?(?:[?#].*)?$",
+    re.IGNORECASE,
+)
+
+
+def _extract_mydesi2_player_url(
+    soup: BeautifulSoup,
+    base_url: str,
+    resolution_pref: str = "best",
+) -> Optional[str]:
+    player = soup.select_one("#player")
+    if player is None:
+        return None
+
+    raw_sources = str(player.get("data-sources") or "").strip()
+    if raw_sources:
+        try:
+            parsed = json.loads(raw_sources)
+        except Exception:
+            parsed = None
+        if isinstance(parsed, list):
+            normalized: List[Dict[str, Any]] = []
+            for item in parsed:
+                if isinstance(item, str) and item.strip():
+                    normalized.append({"url": urljoin(base_url, item.strip()), "height": 0, "label": ""})
+                elif isinstance(item, dict):
+                    raw_url = str(item.get("src") or item.get("url") or item.get("file") or "").strip()
+                    if not raw_url:
+                        continue
+                    label = str(item.get("label") or item.get("res") or item.get("quality") or "").strip()
+                    height = 0
+                    for cand in (item.get("height"), item.get("size"), item.get("res"), label):
+                        m = re.search(r"(\d{3,4})", str(cand or ""))
+                        if m:
+                            height = int(m.group(1))
+                            break
+                    normalized.append(
+                        {
+                            "url": urljoin(base_url, raw_url),
+                            "height": height,
+                            "label": label or (f"{height}p" if height else ""),
+                        }
+                    )
+            picked = select_mp4_source(normalized, resolution_pref)
+            if picked and picked.get("url"):
+                return str(picked["url"])
+
+    raw_src = str(player.get("data-src") or "").strip()
+    if raw_src and not raw_src.startswith(("data:", "#", "javascript:")):
+        return urljoin(base_url, raw_src)
+    return None
+
+
+async def _resolve_mydesi2(url: str, resolution_pref: str = "best") -> Dict[str, Any]:
+    def _validate(resp: Any) -> bool:
+        return getattr(resp, "status_code", 0) == 200 and not is_cf_interstitial(resp)
+
+    resp, host, reason = await fetch_with_mirrors(
+        url,
+        "mydesi2",
+        _validate,
+        timeout=20.0,
+        headers_factory=lambda h: {"Referer": f"https://{h}/"},
+    )
+    if reason == "blocked":
+        raise MirrorsBlockedError(url)
+    if reason != "ok" or resp is None:
+        raise ValueError(f"Failed to load MyDesi2 watch page: {url}")
+
+    item_url = str(getattr(resp, "url", "") or url)
+    soup = await run_cpu(BeautifulSoup, resp.content, "lxml")
+    title, thumb = _extract_html_title_thumb(soup, "MyDesi2 Video")
+    direct_url = _extract_mydesi2_player_url(soup, item_url, resolution_pref)
+    if not direct_url:
+        raise ValueError(f"No playable stream found on MyDesi2: {url}")
+
+    ref_host = host or (urlsplit(item_url).hostname or "www.mydesi2.net")
+    return {
+        "site_key": "mydesi2",
+        "site_name": "MyDesi2",
+        "title": title,
+        "thumbnail": thumb,
+        "m3u8_url": None,
+        "direct_url": direct_url,
+        "headers": {"Referer": f"https://{ref_host}/"},
+        "needs_fake_header_strip": False,
+    }
+
+
+# ---------------------------------------------------------------------------
 # 6f. Eporner (eporner.com base-36 chunk hash + /xhr/video/<id>)
 # ---------------------------------------------------------------------------
 
@@ -1478,6 +1920,16 @@ def is_supported_url(url: str) -> bool:
         return True
     if _JAVBANGERS_WATCH_RE.match(u):
         return True
+    if _ISS3_WATCH_RE.match(u):
+        return True
+    if _DESITALES2_WATCH_RE.match(u):
+        return True
+    if _MASAHUB_WATCH_RE.match(u):
+        return True
+    if _FSIBLOG_WATCH_RE.match(u):
+        return True
+    if _MYDESI2_WATCH_RE.match(u):
+        return True
     if _EPORNER_WATCH_RE.match(u):
         return True
     if _SPANKBANG_WATCH_RE.match(u):
@@ -1529,6 +1981,16 @@ async def resolve_stream(
         return await _resolve_hentaimama(u, resolution_pref)
     if _JAVBANGERS_WATCH_RE.match(u):
         return await _resolve_javbangers(u, resolution_pref)
+    if _ISS3_WATCH_RE.match(u):
+        return await _resolve_indiansexstories3(u, resolution_pref)
+    if _DESITALES2_WATCH_RE.match(u):
+        return await _resolve_desitales2(u, resolution_pref)
+    if _MASAHUB_WATCH_RE.match(u):
+        return await _resolve_masahub(u)
+    if _FSIBLOG_WATCH_RE.match(u):
+        return await _resolve_fsiblog(u)
+    if _MYDESI2_WATCH_RE.match(u):
+        return await _resolve_mydesi2(u, resolution_pref)
     if _EPORNER_WATCH_RE.match(u):
         return await _resolve_eporner(u, resolution_pref)
     if _SPANKBANG_WATCH_RE.match(u):

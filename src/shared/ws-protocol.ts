@@ -75,6 +75,9 @@ export type SidecarCommand =
   | { id: string; cmd: 'erome.album'; url: string }
   | { id: string; cmd: 'erome.browse'; url: string; page: number }
   | { id: string; cmd: 'erome.search'; query: string; page: number }
+  | { id: string; cmd: 'iss3_albums.album'; url: string }
+  | { id: string; cmd: 'iss3_albums.browse'; url: string; page: number }
+  | { id: string; cmd: 'iss3_albums.search'; query: string; page: number }
   | {
       id: string;
       cmd: 'coomer.creators';

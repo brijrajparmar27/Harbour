@@ -1,6 +1,6 @@
 import html
 import re
-from typing import Any, Dict, List, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
@@ -25,14 +25,20 @@ def extract_kvs_list_videos(
     base_url: str,
     extract_code: bool = False,
     skip_private: bool = False,
+    container_id: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """Extract normalized VideoCard dicts from standard KVS `list_videos` HTML grids."""
     soup = BeautifulSoup(html_content, "lxml")
-    container = (
-        soup.find("div", id=lambda x: isinstance(x, str) and x.startswith("list_videos"))
-        or soup.select_one(".list-videos")
-        or soup
-    )
+    if container_id:
+        container = soup.find("div", id=container_id)
+        if container is None:
+            return []
+    else:
+        container = (
+            soup.find("div", id=lambda x: isinstance(x, str) and x.startswith("list_videos"))
+            or soup.select_one(".list-videos")
+            or soup
+        )
 
     cards = container.select("div.video-img-box, div.video-item, div.item, article.item")
     videos: List[Dict[str, Any]] = []
@@ -106,11 +112,23 @@ def extract_kvs_list_videos(
 
 
 def extract_kt_player_flashvars(html_text: str) -> Dict[str, str]:
-    """Parse `flashvars = { ... }` key/value pairs from a KVS watch page."""
+    """Parse `flashvars = { ... }` or inline `kt_player(...)` key/value pairs from a KVS watch page."""
     if not html_text:
         return {}
     block_m = re.search(r"flashvars\s*=\s*\{(.*?)\}\s*;", html_text, re.DOTALL)
-    scope = block_m.group(1) if block_m else html_text
+    if block_m:
+        scope = block_m.group(1)
+    else:
+        obj_m = re.search(
+            r"kt_player\s*\(.*?\{([^{}]*video_url\s*:\s*['\"][^{}]*)\}",
+            html_text,
+            re.DOTALL,
+        ) or re.search(
+            r"\{([^{}]*video_url\s*:\s*['\"][^{}]*)\}",
+            html_text,
+            re.DOTALL,
+        )
+        scope = obj_m.group(1) if obj_m else html_text
     out: Dict[str, str] = {}
     for m in _FLASHVAR_FIELD_RE.finditer(scope):
         key = m.group(1).strip()

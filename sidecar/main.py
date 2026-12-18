@@ -23,6 +23,7 @@ from http_pools import (
 )
 import coomer_service
 import erome_service
+from sites import indiansexstories3_albums
 from sites.crawler_utils import (
     CfChallengeRequiredError,
     MirrorsBlockedError,
@@ -198,6 +199,20 @@ async def _handle_ws_command(ws: web.WebSocketResponse, payload: Dict[str, Any])
             pass
         elif await coomer_service.handle_ws_command(cmd, payload, _send_ok):
             pass
+        elif cmd == "iss3_albums.browse":
+            url = str(payload.get("url") or "")
+            page = int(payload.get("page") or 1)
+            data = await indiansexstories3_albums.browse_feed(url, page)
+            await _send_ok(data)
+        elif cmd == "iss3_albums.search":
+            query = str(payload.get("query") or "")
+            page = int(payload.get("page") or 1)
+            data = await indiansexstories3_albums.search_albums(query, page)
+            await _send_ok(data)
+        elif cmd == "iss3_albums.album":
+            url = str(payload.get("url") or "")
+            data = await indiansexstories3_albums.fetch_album(url)
+            await _send_ok(data)
         elif cmd == "preview.stop":
             token = str(payload.get("token") or "")
             stopped = await preview_proxy.stop_session(token)

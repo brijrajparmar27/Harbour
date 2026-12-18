@@ -107,6 +107,9 @@ class PreviewSession:
     needs_fake_header_strip: bool
     m3u8_url: str = ""
     direct_url: str = ""
+    resolve_fn: Optional[ResolveStreamFn] = None
+    resolution_pref: str = "best"
+    refresh_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     playlist_text: str = ""
     segments: List[PreviewSegment] = field(default_factory=list)
     key_urls: List[str] = field(default_factory=list)
@@ -464,6 +467,8 @@ class PreviewProxyManager:
                 headers=headers,
                 needs_fake_header_strip=False,
                 direct_url=direct_url,
+                resolve_fn=resolve_fn,
+                resolution_pref=resolution_pref,
             )
             self._sessions[token] = session
             self._reset_ttl(session)
@@ -611,6 +616,46 @@ class PreviewProxyManager:
             },
         )
 
+    @staticmethod
+    def _build_head_response_headers(upstream: Any, status: int) -> Dict[str, str]:
+        resp_headers: Dict[str, str] = {
+            **CORS_HEADERS,
+            "Content-Type": upstream.headers.get("content-type", "video/mp4"),
+            "Cache-Control": "no-store",
+        }
+        total_len = ""
+        content_range = str(upstream.headers.get("content-range") or "")
+        if "/" in content_range:
+            candidate = content_range.rsplit("/", 1)[-1].strip()
+            if candidate.isdigit():
+                total_len = candidate
+        if not total_len and status == 200:
+            cl = str(upstream.headers.get("content-length") or "").strip()
+            if cl.isdigit():
+                total_len = cl
+        if total_len:
+            resp_headers["Content-Length"] = total_len
+
+        accept_ranges = str(upstream.headers.get("accept-ranges") or "").strip().lower()
+        if status == 206 or accept_ranges == "bytes":
+            resp_headers["Accept-Ranges"] = "bytes"
+        return resp_headers
+
+    async def _refresh_direct_url(self, session: PreviewSession, failed_url: str) -> bool:
+        if session.resolve_fn is None or not session.page_url:
+            return False
+        async with session.refresh_lock:
+            if session.direct_url != failed_url:
+                return True
+            info = await session.resolve_fn(session.page_url, session.resolution_pref)
+            new_url = str(info.get("direct_url") or "").strip()
+            if not new_url:
+                return False
+            session.direct_url = new_url
+            if isinstance(info.get("headers"), dict):
+                session.headers = dict(info["headers"])
+            return True
+
     async def handle_direct(self, request: web.Request) -> web.StreamResponse:
         token = request.match_info.get("token", "")
         session = self._sessions.get(token)
@@ -618,53 +663,81 @@ class PreviewProxyManager:
             return web.Response(status=404, text="Direct preview session not found", headers=CORS_HEADERS)
         self._reset_ttl(session)
 
-        hdrs, cookies = self._build_headers(session, session.direct_url)
-        range_hdr = request.headers.get("Range")
-        if range_hdr:
-            hdrs["Range"] = range_hdr
+        is_head = request.method == "HEAD"
+        range_hdr = "bytes=0-0" if is_head else request.headers.get("Range")
 
+        retried = False
         upstream = None
         try:
-            async with bulk_qos.preview_fetch():
-                async with host_limiter.acquire(session.direct_url, site_key=session.site_key):
-                    upstream = await interactive_pool.get(
-                        session.direct_url,
-                        headers=hdrs,
-                        cookies=cookies,
-                        timeout=20.0,
-                        stream=True,
-                    )
-                    status = getattr(upstream, "status_code", 502)
-                    if status in (429, 503):
-                        host_limiter.record_throttle(session.direct_url, status, site_key=session.site_key)
-                        return web.Response(status=status, text=f"Upstream HTTP {status}", headers=CORS_HEADERS)
-                    if status >= 400:
-                        return web.Response(status=status, text=f"Upstream HTTP {status}", headers=CORS_HEADERS)
+            while True:
+                target_url = session.direct_url
+                failed_url: Optional[str] = None
+                status = 502
+                async with bulk_qos.preview_fetch():
+                    async with host_limiter.acquire(target_url, site_key=session.site_key):
+                        hdrs, cookies = self._build_headers(session, target_url)
+                        if range_hdr:
+                            hdrs["Range"] = range_hdr
+                        upstream = await interactive_pool.get(
+                            target_url,
+                            headers=hdrs,
+                            cookies=cookies,
+                            timeout=20.0,
+                            stream=True,
+                        )
+                        status = getattr(upstream, "status_code", 502)
+                        if (
+                            status in (403, 410)
+                            and not retried
+                            and session.resolve_fn is not None
+                            and session.page_url
+                        ):
+                            failed_url = target_url
+                            await upstream.aclose()
+                            upstream = None
+                        else:
+                            if status in (429, 503):
+                                host_limiter.record_throttle(target_url, status, site_key=session.site_key)
+                                return web.Response(status=status, text=f"Upstream HTTP {status}", headers=CORS_HEADERS)
+                            if status >= 400:
+                                return web.Response(status=status, text=f"Upstream HTTP {status}", headers=CORS_HEADERS)
 
-                    resp_headers: Dict[str, str] = {
-                        **CORS_HEADERS,
-                        "Content-Type": upstream.headers.get("content-type", "video/mp4"),
-                        "Accept-Ranges": upstream.headers.get("accept-ranges", "bytes"),
-                        "Cache-Control": "no-store",
-                    }
-                    for h_key, h_out in (("content-range", "Content-Range"), ("content-length", "Content-Length")):
-                        val = upstream.headers.get(h_key)
-                        if val:
-                            resp_headers[h_out] = val
+                            if is_head:
+                                resp_headers = self._build_head_response_headers(upstream, status)
+                                host_limiter.record_success(target_url, site_key=session.site_key)
+                                return web.Response(status=200, headers=resp_headers)
 
-                    resp = web.StreamResponse(status=status, headers=resp_headers)
-                    await resp.prepare(request)
-                    async for chunk in upstream.aiter_content(chunk_size=32768):
-                        if session.closed:
-                            break
-                        if not chunk:
-                            continue
-                        self._reset_ttl(session)
-                        await resp.write(chunk)
-                    if not session.closed:
-                        await resp.write_eof()
-                    host_limiter.record_success(session.direct_url, site_key=session.site_key)
-                    return resp
+                            resp_headers = {
+                                **CORS_HEADERS,
+                                "Content-Type": upstream.headers.get("content-type", "video/mp4"),
+                                "Accept-Ranges": upstream.headers.get("accept-ranges", "bytes"),
+                                "Cache-Control": "no-store",
+                            }
+                            for h_key, h_out in (("content-range", "Content-Range"), ("content-length", "Content-Length")):
+                                val = upstream.headers.get(h_key)
+                                if val:
+                                    resp_headers[h_out] = val
+
+                            resp = web.StreamResponse(status=status, headers=resp_headers)
+                            await resp.prepare(request)
+                            async for chunk in upstream.aiter_content(chunk_size=32768):
+                                if session.closed:
+                                    break
+                                if not chunk:
+                                    continue
+                                self._reset_ttl(session)
+                                await resp.write(chunk)
+                            if not session.closed:
+                                await resp.write_eof()
+                            host_limiter.record_success(target_url, site_key=session.site_key)
+                            return resp
+
+                if failed_url is not None:
+                    retried = True
+                    refreshed = await self._refresh_direct_url(session, failed_url)
+                    if not refreshed:
+                        return web.Response(status=status, text=f"Upstream HTTP {status}", headers=CORS_HEADERS)
+                    continue
         except (asyncio.CancelledError, ConnectionResetError):
             raise
         except Exception as exc:

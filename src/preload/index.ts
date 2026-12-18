@@ -129,6 +129,16 @@ const api = {
   eromeSearch: (args: { query: string; page?: number }): Promise<EromeBrowseResult> =>
     ipcRenderer.invoke('erome:search', args),
 
+  iss3AlbumsFetchAlbum: (url: string): Promise<EromeAlbum> =>
+    ipcRenderer.invoke('iss3Albums:fetchAlbum', url),
+  iss3AlbumsBrowse: (args?: {
+    url?: string;
+    page?: number;
+    forceRefresh?: boolean;
+  }): Promise<EromeBrowseResult> => ipcRenderer.invoke('iss3Albums:browse', args ?? {}),
+  iss3AlbumsSearch: (args: { query: string; page?: number }): Promise<EromeBrowseResult> =>
+    ipcRenderer.invoke('iss3Albums:search', args),
+
   coomerCreators: (args?: {
     query?: string;
     service?: string;

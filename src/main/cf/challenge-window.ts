@@ -29,11 +29,18 @@ export function solveCloudflareChallenge(
 }
 
 function buildLoadUrl(host: string, targetUrl: string): string {
+  const normHost = host.trim().toLowerCase();
   if (targetUrl.startsWith('http')) {
     try {
       const parsed = new URL(targetUrl);
-      parsed.hostname = host;
-      return parsed.toString();
+      const targetHost = parsed.hostname.toLowerCase();
+      if (
+        targetHost === normHost ||
+        siteRegistry.siteKeyFromHost(targetHost) === siteRegistry.siteKeyFromHost(normHost)
+      ) {
+        parsed.hostname = host;
+        return parsed.toString();
+      }
     } catch {
       return `https://${host}/`;
     }

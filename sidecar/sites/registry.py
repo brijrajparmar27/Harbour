@@ -3,13 +3,18 @@ import time
 from typing import Any, Dict, List
 
 from sites import (
+    desitales2,
     eporner,
+    fsiblog,
     hanime1,
     hanimetv,
     hentaimama,
+    indiansexstories3,
     jabletv,
     javbangers,
+    masahub,
     missav,
+    mydesi2,
     pigav,
     redtube,
     spankbang,
@@ -34,6 +39,11 @@ ADAPTERS: Dict[str, Any] = {
     "youporn": youporn,
     "eporner": eporner,
     "spankbang": spankbang,
+    "indiansexstories3": indiansexstories3,
+    "desitales2": desitales2,
+    "masahub": masahub,
+    "fsiblog": fsiblog,
+    "mydesi2": mydesi2,
 }
 
 SITE_META: List[Dict[str, Any]] = list_site_info()
