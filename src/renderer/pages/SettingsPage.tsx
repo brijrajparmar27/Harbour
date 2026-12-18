@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { FolderOpen, RefreshCw, Save } from 'lucide-react';
+import { Download, ExternalLink, FolderOpen, RefreshCw, Save } from 'lucide-react';
 import type {
   AppSettings,
   ExternalPlayerKind,
@@ -8,6 +8,7 @@ import type {
   ProxyConfig,
   SiteCategory,
   SiteInfo,
+  UpdateCheckResult,
 } from '../../shared/ipc';
 import { Select } from '../components/ui/Select';
 import { Switch } from '../components/ui/Switch';
@@ -27,6 +28,9 @@ export function SettingsPage(): React.ReactElement {
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [importNotice, setImportNotice] = useState<string | null>(null);
+  const [appVersion, setAppVersion] = useState<string>('');
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
 
   const sitesQuery = useQuery({
     queryKey: ['sites'],
@@ -35,6 +39,7 @@ export function SettingsPage(): React.ReactElement {
 
   useEffect(() => {
     void window.api.getSettings().then((s) => setForm(s));
+    void window.api.getAppVersion().then((v) => setAppVersion(v));
   }, []);
 
   const groupedSites = useMemo(() => {
@@ -119,6 +124,31 @@ export function SettingsPage(): React.ReactElement {
       setImportNotice(err instanceof Error ? err.message : 'Legacy import failed.');
     } finally {
       setImporting(false);
+    }
+  };
+
+  const handleCheckForUpdates = async () => {
+    setCheckingUpdate(true);
+    try {
+      const res = await window.api.checkForUpdates({ force: true });
+      setUpdateResult(res);
+      setAppVersion(res.currentVersion);
+    } catch (err) {
+      setUpdateResult({
+        status: 'error',
+        currentVersion: appVersion,
+        latestVersion: null,
+        tagName: null,
+        releaseName: null,
+        releaseUrl: null,
+        releaseNotes: null,
+        publishedAt: null,
+        asset: null,
+        checkedAt: Date.now(),
+        error: err instanceof Error ? err.message : 'Failed to check for updates.',
+      });
+    } finally {
+      setCheckingUpdate(false);
     }
   };
 
@@ -448,6 +478,81 @@ export function SettingsPage(): React.ReactElement {
                 style={{ fontSize: 12, whiteSpace: 'normal', borderRadius: 14, padding: '5px 12px' }}
               >
                 {importNotice}
+              </span>
+            )}
+          </div>
+        </section>
+
+        <section style={sectionStyle}>
+          <div style={sectionTitleStyle}>Updates</div>
+          <div style={{ fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+            Current version:{' '}
+            <code style={inlineCodeStyle}>{appVersion ? `v${appVersion}` : '…'}</code>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+            <button
+              type="button"
+              disabled={checkingUpdate}
+              onClick={() => void handleCheckForUpdates()}
+              className="btn-base btn-outline"
+              style={{ height: 38, padding: '0 16px', fontSize: 13, borderRadius: 9999 }}
+            >
+              <RefreshCw size={14} />
+              <span>{checkingUpdate ? 'Checking…' : 'Check for Updates'}</span>
+            </button>
+
+            {updateResult?.status === 'up-to-date' && (
+              <span
+                className="pill-base pill-info"
+                style={{ fontSize: 12, borderRadius: 14, padding: '5px 12px' }}
+              >
+                You’re on the latest version ({updateResult.tagName ?? `v${updateResult.latestVersion}`}).
+              </span>
+            )}
+
+            {updateResult?.status === 'update-available' && (
+              <>
+                <span
+                  className="pill-base pill-info"
+                  style={{ fontSize: 12, borderRadius: 14, padding: '5px 12px' }}
+                >
+                  New version available: {updateResult.tagName ?? `v${updateResult.latestVersion}`}
+                </span>
+                {(updateResult.asset?.downloadUrl ?? updateResult.releaseUrl) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void window.api.openExternalUrl(
+                        (updateResult.asset?.downloadUrl ?? updateResult.releaseUrl)!
+                      )
+                    }
+                    className="btn-base btn-primary"
+                    style={{ height: 36, padding: '0 14px', fontSize: 12.5, borderRadius: 9999 }}
+                  >
+                    <Download size={13.5} />
+                    <span>{updateResult.asset ? `Download ${updateResult.asset.name}` : 'View Release'}</span>
+                  </button>
+                )}
+                {updateResult.releaseUrl && updateResult.asset && (
+                  <button
+                    type="button"
+                    onClick={() => void window.api.openExternalUrl(updateResult.releaseUrl!)}
+                    className="btn-base btn-outline"
+                    style={{ height: 36, padding: '0 14px', fontSize: 12.5, borderRadius: 9999 }}
+                  >
+                    <ExternalLink size={13} />
+                    <span>Release Notes</span>
+                  </button>
+                )}
+              </>
+            )}
+
+            {updateResult?.status === 'error' && (
+              <span
+                className="pill-base pill-light"
+                style={{ fontSize: 12, whiteSpace: 'normal', borderRadius: 14, padding: '5px 12px' }}
+              >
+                {updateResult.error || 'Could not check for updates.'}
               </span>
             )}
           </div>

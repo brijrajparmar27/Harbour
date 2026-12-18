@@ -7,6 +7,7 @@ import type {
   SidecarStatus,
   SiteInfo,
   SiteProbeResult,
+  UpdateCheckResult,
   VideoCard,
 } from '../shared/ipc';
 import type { HarbourApi } from '../preload/index';
@@ -26,6 +27,7 @@ import type { CfBatchProgress } from './components/PlatformAvailabilityCard';
 import { Sidebar, type NavTab } from './components/Sidebar';
 import { SplashScreen } from './components/SplashScreen';
 import { StarRepoModal } from './components/StarRepoModal';
+import { UpdateBanner } from './components/UpdateBanner';
 import { TitleBar } from './components/ui/TitleBar';
 import { DownloadsPage } from './pages/DownloadsPage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -127,6 +129,7 @@ export function App(): React.ReactElement {
 
   const [showSplash, setShowSplash] = useState(true);
   const [showStarPrompt, setShowStarPrompt] = useState(false);
+  const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null);
   const [probeResults, setProbeResults] = useState<Record<string, SiteProbeResult>>({});
   const [verifyingSite, setVerifyingSite] = useState<string | null>(null);
   const [cfBatchState, setCfBatchState] = useState<{
@@ -166,6 +169,25 @@ export function App(): React.ReactElement {
       unsubJobState();
       unsubBatch();
     };
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void window.api
+        .checkForUpdates()
+        .then((res) => {
+          if (res.status === 'update-available' && res.latestVersion) {
+            const dismissedVersion = localStorage.getItem('harbour-dismissed-update');
+            if (dismissedVersion !== res.latestVersion) {
+              setAvailableUpdate(res);
+            }
+          }
+        })
+        .catch(() => {
+          // Ignore background update check failures
+        });
+    }, 3500);
+    return () => window.clearTimeout(timer);
   }, []);
 
   const sitesQuery = useQuery({
@@ -784,6 +806,17 @@ export function App(): React.ReactElement {
       {showSplash && <SplashScreen onFinish={() => setShowSplash(false)} />}
       {!showSplash && showStarPrompt && (
         <StarRepoModal onClose={() => setShowStarPrompt(false)} />
+      )}
+      {!showSplash && !showStarPrompt && availableUpdate && (
+        <UpdateBanner
+          update={availableUpdate}
+          onDismiss={() => {
+            if (availableUpdate.latestVersion) {
+              localStorage.setItem('harbour-dismissed-update', availableUpdate.latestVersion);
+            }
+            setAvailableUpdate(null);
+          }}
+        />
       )}
     </div>
   );

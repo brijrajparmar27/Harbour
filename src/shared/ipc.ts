@@ -334,4 +334,24 @@ export interface SidecarStatus {
   lastError: string | null;
 }
 
+export interface UpdateAssetInfo {
+  name: string;
+  downloadUrl: string;
+  size: number;
+}
+
+export interface UpdateCheckResult {
+  status: 'up-to-date' | 'update-available' | 'error';
+  currentVersion: string;
+  latestVersion: string | null;
+  tagName: string | null;
+  releaseName: string | null;
+  releaseUrl: string | null;
+  releaseNotes: string | null;
+  publishedAt: string | null;
+  asset: UpdateAssetInfo | null;
+  checkedAt: number;
+  error?: string;
+}
+
 export type { DownloadMode, DownloadState, ErrorCode, TelemetryBatch };

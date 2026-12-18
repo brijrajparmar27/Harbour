@@ -21,6 +21,7 @@ import type {
   SiteInfo,
   SiteProbeResult,
   TelemetryBatch,
+  UpdateCheckResult,
 } from '../shared/ipc';
 
 export interface BookmarkTogglePayload {
@@ -54,6 +55,10 @@ const api = {
     ipcRenderer.invoke('app:dismissStarPrompt', starred),
   openExternalUrl: (targetUrl: string): Promise<boolean> =>
     ipcRenderer.invoke('app:openExternalUrl', targetUrl),
+  checkForUpdates: (args?: { force?: boolean }): Promise<UpdateCheckResult> =>
+    ipcRenderer.invoke('app:checkForUpdates', args),
+  getAppVersion: (): Promise<string> =>
+    ipcRenderer.invoke('app:getVersion'),
   getSidecarStatus: (): Promise<SidecarStatus> =>
     ipcRenderer.invoke('sidecar:getStatus'),
   pingSidecar: (): Promise<unknown> => ipcRenderer.invoke('sidecar:ping'),

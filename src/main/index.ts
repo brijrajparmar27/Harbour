@@ -17,6 +17,7 @@ import type {
   SidecarStatus,
   SiteInfo,
   SiteProbeResult,
+  UpdateCheckResult,
   VideoCard,
 } from '../shared/ipc';
 import { runLegacyMigration } from './db/legacy-import';
@@ -51,6 +52,7 @@ import { buildThumbUrl, registerThumbProtocol, ThumbCacheManager } from './media
 import { SidecarSupervisor } from './sidecar/supervisor';
 import { SidecarError } from './sidecar/ws-client';
 import { siteRegistry } from './sites/site-registry';
+import { checkForUpdates } from './updater/github-updater';
 
 const processStartMs = Date.now();
 let mainWindow: BrowserWindow | null = null;
@@ -243,6 +245,17 @@ function registerIpcHandlers(): void {
     } catch {
       return false;
     }
+  });
+
+  ipcMain.handle(
+    'app:checkForUpdates',
+    async (_event, args?: { force?: boolean }): Promise<UpdateCheckResult> => {
+      return checkForUpdates(args);
+    }
+  );
+
+  ipcMain.handle('app:getVersion', (): string => {
+    return app.getVersion();
   });
 
   ipcMain.handle('sidecar:getStatus', (): SidecarStatus => {
