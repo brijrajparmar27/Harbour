@@ -30,6 +30,8 @@ export interface VideoCard {
 export type SiteKind = 'video' | 'album';
 export type SiteCategory = 'jav' | 'hentai' | 'classic' | 'albums' | 'desi' | 'extreme';
 
+export const DEFAULT_DISABLED_CATEGORIES: SiteCategory[] = ['desi', 'extreme'];
+
 export interface SiteInfo {
   key: string;
   name: string;
@@ -290,6 +292,7 @@ export interface AppSettings {
   externalPlayer?: ExternalPlayerKind;
   externalPlayerPath?: string;
   disabledSites?: string[];
+  disabledCategories?: SiteCategory[];
 }
 
 export interface PreviewSessionInfo {

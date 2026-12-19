@@ -1,15 +1,27 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Download, ExternalLink, FolderOpen, RefreshCw, Save } from 'lucide-react';
-import type {
-  AppSettings,
-  ExternalPlayerKind,
-  LegacyImportResult,
-  ProxyConfig,
-  SiteCategory,
-  SiteInfo,
-  UpdateCheckResult,
+import {
+  AlertTriangle,
+  Check,
+  ChevronRight,
+  Download,
+  ExternalLink,
+  FolderOpen,
+  RefreshCw,
+  Save,
+} from 'lucide-react';
+import {
+  DEFAULT_DISABLED_CATEGORIES,
+  type AppSettings,
+  type ExternalPlayerKind,
+  type LegacyImportResult,
+  type ProxyConfig,
+  type SiteCategory,
+  type SiteInfo,
+  type UpdateCheckResult,
 } from '../../shared/ipc';
+import type { NavTab } from '../components/Sidebar';
 import { Select } from '../components/ui/Select';
 import { Switch } from '../components/ui/Switch';
 
@@ -22,16 +34,64 @@ const SITE_CATEGORY_GROUPS: Array<{ key: SiteCategory; label: string }> = [
   { key: 'albums', label: 'Albums' },
 ];
 
-export function SettingsPage(): React.ReactElement {
+function normalizeList(items?: string[]): string[] {
+  return Array.from(
+    new Set((items ?? []).map((item) => item.trim().toLowerCase()).filter(Boolean))
+  ).sort();
+}
+
+function areSettingsEqual(a: AppSettings, b: AppSettings): boolean {
+  if (a.destDir !== b.destDir) return false;
+  if (Number(a.maxConcurrentDownloads) !== Number(b.maxConcurrentDownloads)) return false;
+  if (Number(a.workersPerVideo) !== Number(b.workersPerVideo)) return false;
+  if (a.resolutionPref !== b.resolutionPref) return false;
+  if (Number(a.reorderBufferMb) !== Number(b.reorderBufferMb)) return false;
+  if (Boolean(a.faststart) !== Boolean(b.faststart)) return false;
+  if ((a.proxyMode ?? 'none') !== (b.proxyMode ?? 'none')) return false;
+  if ((a.proxyUrl ?? '') !== (b.proxyUrl ?? '')) return false;
+  if ((a.externalPlayer ?? 'auto') !== (b.externalPlayer ?? 'auto')) return false;
+  if ((a.externalPlayerPath ?? '') !== (b.externalPlayerPath ?? '')) return false;
+
+  const aSites = normalizeList(a.disabledSites);
+  const bSites = normalizeList(b.disabledSites);
+  if (aSites.length !== bSites.length || aSites.some((v, i) => v !== bSites[i])) return false;
+
+  const aCategories = normalizeList(a.disabledCategories ?? DEFAULT_DISABLED_CATEGORIES);
+  const bCategories = normalizeList(b.disabledCategories ?? DEFAULT_DISABLED_CATEGORIES);
+  if (
+    aCategories.length !== bCategories.length ||
+    aCategories.some((v, i) => v !== bCategories[i])
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
+interface SettingsPageProps {
+  onDirtyChange: (dirty: boolean) => void;
+  pendingNavTab: NavTab | null;
+  onCancelPendingNav: () => void;
+  onConfirmLeave: (targetTab: NavTab) => void;
+}
+
+export function SettingsPage({
+  onDirtyChange,
+  pendingNavTab,
+  onCancelPendingNav,
+  onConfirmLeave,
+}: SettingsPageProps): React.ReactElement {
   const queryClient = useQueryClient();
   const [form, setForm] = useState<AppSettings | null>(null);
+  const [savedForm, setSavedForm] = useState<AppSettings | null>(null);
   const [saving, setSaving] = useState(false);
-  const [saveNotice, setSaveNotice] = useState<string | null>(null);
+  const [saveNotice, setSaveNotice] = useState<{ text: string; isError?: boolean } | null>(null);
   const [importing, setImporting] = useState(false);
   const [importNotice, setImportNotice] = useState<string | null>(null);
   const [appVersion, setAppVersion] = useState<string>('');
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const [expandedSections, setExpandedSections] = useState<Set<SiteCategory>>(() => new Set());
 
   const sitesQuery = useQuery({
     queryKey: ['sites'],
@@ -39,9 +99,38 @@ export function SettingsPage(): React.ReactElement {
   });
 
   useEffect(() => {
-    void window.api.getSettings().then((s) => setForm(s));
+    void window.api.getSettings().then((s) => {
+      setForm(s);
+      setSavedForm(s);
+    });
     void window.api.getAppVersion().then((v) => setAppVersion(v));
   }, []);
+
+  const isDirty = useMemo(() => {
+    if (!form || !savedForm) return false;
+    return !areSettingsEqual(form, savedForm);
+  }, [form, savedForm]);
+
+  useEffect(() => {
+    onDirtyChange(isDirty);
+  }, [isDirty, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange(false);
+    };
+  }, [onDirtyChange]);
+
+  useEffect(() => {
+    if (!pendingNavTab) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !saving) {
+        onCancelPendingNav();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pendingNavTab, saving, onCancelPendingNav]);
 
   const groupedSites = useMemo(() => {
     const allSites = sitesQuery.data ?? [];
@@ -51,18 +140,56 @@ export function SettingsPage(): React.ReactElement {
     })).filter((g) => g.sites.length > 0);
   }, [sitesQuery.data]);
 
+  const saveSettings = useCallback(async (): Promise<boolean> => {
+    if (!form) return false;
+    setSaving(true);
+    setSaveNotice(null);
+    try {
+      const saved = await window.api.setSettings(form);
+      setForm(saved);
+      setSavedForm(saved);
+      queryClient.setQueryData(['settings'], saved);
+      void queryClient.invalidateQueries({ queryKey: ['settings'] });
+      setSaveNotice({ text: 'Settings saved.' });
+      return true;
+    } catch (err) {
+      setSaveNotice({
+        text: err instanceof Error ? err.message : 'Failed to save settings.',
+        isError: true,
+      });
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  }, [form, queryClient]);
+
   if (!form) {
     return <div style={{ color: 'var(--text-secondary)', fontSize: 13.5 }}>Loading settings…</div>;
   }
 
   const disabledSet = new Set((form.disabledSites ?? []).map((s) => s.toLowerCase()));
+  const disabledCategoriesSet = new Set<SiteCategory>(
+    (form.disabledCategories ?? DEFAULT_DISABLED_CATEGORIES).map(
+      (c) => c.toLowerCase() as SiteCategory
+    )
+  );
 
   const updateField = <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
     setForm((prev) => (prev ? { ...prev, [key]: value } : prev));
     setSaveNotice(null);
   };
 
-  const handleToggleSite = async (siteKey: string, enabled: boolean) => {
+  const handleToggleSection = (category: SiteCategory, enabled: boolean) => {
+    const next = new Set(disabledCategoriesSet);
+    if (enabled) {
+      next.delete(category);
+    } else {
+      next.add(category);
+    }
+    updateField('disabledCategories', Array.from(next));
+  };
+
+  const handleToggleSite = (siteKey: string, enabled: boolean) => {
     const key = siteKey.toLowerCase();
     const next = new Set((form.disabledSites ?? []).map((s) => s.toLowerCase()));
     if (enabled) {
@@ -70,31 +197,40 @@ export function SettingsPage(): React.ReactElement {
     } else {
       next.add(key);
     }
-    const nextDisabled = Array.from(next);
-    updateField('disabledSites', nextDisabled);
-    try {
-      const saved = await window.api.setSettings({ disabledSites: nextDisabled });
-      queryClient.setQueryData(['settings'], saved);
-      void queryClient.invalidateQueries({ queryKey: ['settings'] });
-    } catch (err) {
-      setSaveNotice(err instanceof Error ? err.message : 'Failed to update site setting.');
-    }
+    updateField('disabledSites', Array.from(next));
+  };
+
+  const handleToggleExpandSection = (category: SiteCategory) => {
+    setExpandedSections((prev) => {
+      const next = new Set(prev);
+      if (next.has(category)) {
+        next.delete(category);
+      } else {
+        next.add(category);
+      }
+      return next;
+    });
   };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSaving(true);
-    setSaveNotice(null);
-    try {
-      const saved = await window.api.setSettings(form);
-      setForm(saved);
-      queryClient.setQueryData(['settings'], saved);
-      void queryClient.invalidateQueries({ queryKey: ['settings'] });
-      setSaveNotice('Settings saved.');
-    } catch (err) {
-      setSaveNotice(err instanceof Error ? err.message : 'Failed to save settings.');
-    } finally {
-      setSaving(false);
+    if (!isDirty || saving) return;
+    await saveSettings();
+  };
+
+  const handleDiscardAndLeave = () => {
+    if (!pendingNavTab) return;
+    if (savedForm) {
+      setForm(savedForm);
+    }
+    onConfirmLeave(pendingNavTab);
+  };
+
+  const handleSaveAndLeave = async () => {
+    if (!pendingNavTab) return;
+    const ok = await saveSettings();
+    if (ok) {
+      onConfirmLeave(pendingNavTab);
     }
   };
 
@@ -121,6 +257,9 @@ export function SettingsPage(): React.ReactElement {
       );
       const refreshed = await window.api.getSettings();
       setForm(refreshed);
+      setSavedForm(refreshed);
+      queryClient.setQueryData(['settings'], refreshed);
+      void queryClient.invalidateQueries({ queryKey: ['settings'] });
     } catch (err) {
       setImportNotice(err instanceof Error ? err.message : 'Legacy import failed.');
     } finally {
@@ -154,10 +293,13 @@ export function SettingsPage(): React.ReactElement {
   };
 
   return (
+    <>
     <form
       onSubmit={(e) => void handleSave(e)}
       style={{
         flex: 1,
+        width: '100%',
+        minWidth: 0,
         minHeight: 0,
         display: 'flex',
         flexDirection: 'column',
@@ -177,15 +319,23 @@ export function SettingsPage(): React.ReactElement {
         <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600, color: 'var(--text-primary)' }}>
           Preferences
         </h2>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
+          {isDirty && !saveNotice?.isError && (
+            <span className="pill-base pill-warning" style={{ fontSize: 12 }}>
+              Unsaved changes
+            </span>
+          )}
           {saveNotice && (
-            <span className="pill-base pill-success" style={{ fontSize: 12 }}>
-              {saveNotice}
+            <span
+              className={`pill-base ${saveNotice.isError ? 'pill-error' : 'pill-success'}`}
+              style={{ fontSize: 12 }}
+            >
+              {saveNotice.text}
             </span>
           )}
           <button
             type="submit"
-            disabled={saving}
+            disabled={!isDirty || saving}
             className="btn-base btn-primary"
             style={{ height: 36, padding: '0 18px', fontSize: 13, borderRadius: 9999 }}
           >
@@ -199,381 +349,678 @@ export function SettingsPage(): React.ReactElement {
         <div
           style={{
             width: '100%',
-            maxWidth: 820,
             display: 'flex',
             flexDirection: 'column',
-            gap: 28,
-            paddingTop: 8,
+            gap: 16,
           }}
         >
-
-        <section style={sectionStyle}>
-          <div style={sectionTitleStyle}>Downloads & Remux</div>
-
-          <label style={fieldLabelStyle}>
-            <span>Download Directory</span>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <input
-                type="text"
-                value={form.destDir}
-                onChange={(e) => updateField('destDir', e.target.value)}
-                className="input-theme"
-                style={{ ...inputStyle, flex: 1, minWidth: 0 }}
-              />
-              <button
-                type="button"
-                onClick={() => void handlePickDownloadDir()}
-                className="btn-base btn-outline"
-                style={{ height: 42, padding: '0 16px', fontSize: 13, flexShrink: 0 }}
-              >
-                <FolderOpen size={14} />
-                <span>Browse</span>
-              </button>
-            </div>
-          </label>
-
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 14 }}>
-            <label style={fieldLabelStyle}>
-              <span>Max Concurrent Jobs (1–6)</span>
-              <input
-                type="number"
-                min={1}
-                max={6}
-                value={form.maxConcurrentDownloads}
-                onChange={(e) => updateField('maxConcurrentDownloads', Number(e.target.value))}
-                className="input-theme font-metric"
-                style={inputStyle}
-              />
-            </label>
-
-            <label style={fieldLabelStyle}>
-              <span>Workers Per Job (4–16)</span>
-              <input
-                type="number"
-                min={4}
-                max={16}
-                value={form.workersPerVideo}
-                onChange={(e) => updateField('workersPerVideo', Number(e.target.value))}
-                className="input-theme font-metric"
-                style={inputStyle}
-              />
-            </label>
-
-            <div style={fieldLabelStyle}>
-              <span>Preferred Resolution</span>
-              <Select
-                fullWidth
-                value={form.resolutionPref}
-                onChange={(val) => updateField('resolutionPref', val)}
-                options={[
-                  { value: 'best', label: 'Best Available' },
-                  { value: '1080p', label: '1080p' },
-                  { value: '720p', label: '720p' },
-                  { value: '480p', label: '480p' },
-                  { value: 'lowest', label: 'Lowest' },
-                ]}
-              />
-            </div>
-          </div>
-
-          <div style={{ paddingTop: 4 }}>
-            <Switch
-              checked={form.faststart}
-              onChange={(checked) => updateField('faststart', checked)}
-              label="Enable MP4 faststart (-movflags +faststart on FFmpeg remux)"
-            />
-          </div>
-        </section>
-
-        <section style={sectionStyle}>
-          <div style={sectionTitleStyle}>Network & Proxy</div>
-
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14 }}>
-            <div style={{ ...fieldLabelStyle, flex: '0 1 220px', minWidth: 180 }}>
-              <span>Proxy Mode</span>
-              <Select
-                fullWidth
-                value={form.proxyMode ?? 'none'}
-                onChange={(val) => updateField('proxyMode', val as ProxyConfig['mode'])}
-                options={[
-                  { value: 'none', label: 'Direct (None)' },
-                  { value: 'system', label: 'System Proxy' },
-                  { value: 'custom', label: 'Custom URL' },
-                ]}
-              />
-            </div>
-
-            <label style={{ ...fieldLabelStyle, flex: '1 1 280px', minWidth: 0 }}>
-              <span>Proxy URL</span>
-              <input
-                type="text"
-                disabled={(form.proxyMode ?? 'none') !== 'custom'}
-                placeholder="http://127.0.0.1:7890 or socks5://127.0.0.1:1080"
-                value={form.proxyUrl ?? ''}
-                onChange={(e) => updateField('proxyUrl', e.target.value)}
-                className="input-theme"
-                style={{
-                  ...inputStyle,
-                  opacity: (form.proxyMode ?? 'none') === 'custom' ? 1 : 0.45,
-                }}
-              />
-            </label>
-          </div>
-        </section>
-
-        <section style={sectionStyle}>
-          <div style={sectionTitleStyle}>External Player</div>
-
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14 }}>
-            <div style={{ ...fieldLabelStyle, flex: '0 1 250px', minWidth: 200 }}>
-              <span>Player</span>
-              <Select
-                fullWidth
-                value={form.externalPlayer ?? 'auto'}
-                onChange={(val) => updateField('externalPlayer', val as ExternalPlayerKind)}
-                options={[
-                  { value: 'auto', label: 'Auto-detect (mpv / IINA / VLC)' },
-                  { value: 'mpv', label: 'mpv' },
-                  { value: 'iina', label: 'IINA (macOS)' },
-                  { value: 'vlc', label: 'VLC' },
-                  { value: 'custom', label: 'Custom Path' },
-                ]}
-              />
-            </div>
-
-            <label style={{ ...fieldLabelStyle, flex: '1 1 300px', minWidth: 0 }}>
-              <span>Custom Executable Path (optional)</span>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <input
-                  type="text"
-                  placeholder="/Applications/mpv.app/Contents/MacOS/mpv"
-                  value={form.externalPlayerPath ?? ''}
-                  onChange={(e) => updateField('externalPlayerPath', e.target.value)}
-                  className="input-theme"
-                  style={{ ...inputStyle, flex: 1, minWidth: 0 }}
-                />
-                <button
-                  type="button"
-                  onClick={() => void handlePickPlayerExe()}
-                  className="btn-base btn-outline"
-                  style={{ height: 42, padding: '0 16px', fontSize: 13, flexShrink: 0 }}
-                >
-                  <FolderOpen size={14} />
-                  <span>Pick</span>
-                </button>
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(490px, 1fr))',
+              gap: 16,
+              alignItems: 'stretch',
+            }}
+          >
+            <section className="card-theme smooth-corners" style={cardSectionStyle}>
+              <div style={sectionHeaderStyle}>
+                <div style={sectionTitleStyle}>Downloads & Remux</div>
+                <div style={sectionSubtitleStyle}>
+                  Output location, concurrency limits, and FFmpeg post-processing.
+                </div>
               </div>
-            </label>
-          </div>
-        </section>
 
-        <section style={sectionStyle}>
-          <div style={sectionTitleStyle}>Sites & Sources</div>
-          <div style={{ fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-            Enable or disable sources in category tabs. Changes apply immediately while direct URL
-            downloads remain available.
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            {groupedSites.map((group) => (
+              <div style={fieldLabelStyle}>
+                <label htmlFor="settings-dest-dir">Download Directory</label>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <input
+                    id="settings-dest-dir"
+                    type="text"
+                    value={form.destDir}
+                    onChange={(e) => updateField('destDir', e.target.value)}
+                    className="input-theme"
+                    style={{ ...inputStyle, flex: 1, minWidth: 0 }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handlePickDownloadDir()}
+                    className="btn-base btn-outline"
+                    style={{ height: 42, padding: '0 16px', fontSize: 13, flexShrink: 0 }}
+                  >
+                    <FolderOpen size={14} />
+                    <span>Browse</span>
+                  </button>
+                </div>
+              </div>
+
               <div
-                key={group.key}
-                className="card-theme"
                 style={{
-                  padding: '14px 16px',
-                  borderRadius: 16,
-                  display: 'flex',
-                  flexDirection: 'column',
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(135px, 1fr))',
                   gap: 12,
                 }}
               >
-                <div
-                  style={{
-                    fontSize: 12,
-                    fontWeight: 700,
-                    letterSpacing: '0.04em',
-                    textTransform: 'uppercase',
-                    color: 'var(--text-secondary)',
-                  }}
-                >
-                  {group.label}
+                <label style={fieldLabelStyle}>
+                  <span>Max Concurrent Jobs (1–6)</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={6}
+                    value={form.maxConcurrentDownloads}
+                    onChange={(e) => updateField('maxConcurrentDownloads', Number(e.target.value))}
+                    className="input-theme font-metric"
+                    style={inputStyle}
+                  />
+                </label>
+
+                <label style={fieldLabelStyle}>
+                  <span>Workers Per Job (4–16)</span>
+                  <input
+                    type="number"
+                    min={4}
+                    max={16}
+                    value={form.workersPerVideo}
+                    onChange={(e) => updateField('workersPerVideo', Number(e.target.value))}
+                    className="input-theme font-metric"
+                    style={inputStyle}
+                  />
+                </label>
+
+                <div style={fieldLabelStyle}>
+                  <span>Preferred Resolution</span>
+                  <Select
+                    fullWidth
+                    value={form.resolutionPref}
+                    onChange={(val) => updateField('resolutionPref', val)}
+                    options={[
+                      { value: 'best', label: 'Best Available' },
+                      { value: '1080p', label: '1080p' },
+                      { value: '720p', label: '720p' },
+                      { value: '480p', label: '480p' },
+                      { value: 'lowest', label: 'Lowest' },
+                    ]}
+                  />
                 </div>
+              </div>
+
+              <div
+                className="card-inset"
+                style={{
+                  marginTop: 'auto',
+                  padding: '10px 14px',
+                  borderRadius: 12,
+                  display: 'flex',
+                  alignItems: 'center',
+                }}
+              >
+                <Switch
+                  checked={form.faststart}
+                  onChange={(checked) => updateField('faststart', checked)}
+                  label="Enable MP4 faststart (-movflags +faststart on FFmpeg remux)"
+                />
+              </div>
+            </section>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 }}>
+              <section className="card-theme smooth-corners" style={cardSectionStyle}>
+                <div style={sectionHeaderStyle}>
+                  <div style={sectionTitleStyle}>Network & Proxy</div>
+                  <div style={sectionSubtitleStyle}>
+                    Route browsing and download traffic through a system or custom proxy.
+                  </div>
+                </div>
+
                 <div
                   style={{
                     display: 'grid',
-                    gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))',
+                    gridTemplateColumns: 'minmax(160px, 0.7fr) minmax(200px, 1.3fr)',
                     gap: 12,
                   }}
                 >
-                  {group.sites.map((s) => {
-                    const enabled = !disabledSet.has(s.key.toLowerCase());
-                    return (
-                      <div
-                        key={s.key}
+                  <div style={fieldLabelStyle}>
+                    <span>Proxy Mode</span>
+                    <Select
+                      fullWidth
+                      value={form.proxyMode ?? 'none'}
+                      onChange={(val) => updateField('proxyMode', val as ProxyConfig['mode'])}
+                      options={[
+                        { value: 'none', label: 'Direct (None)' },
+                        { value: 'system', label: 'System Proxy' },
+                        { value: 'custom', label: 'Custom URL' },
+                      ]}
+                    />
+                  </div>
+
+                  <label style={{ ...fieldLabelStyle, minWidth: 0 }}>
+                    <span>Proxy URL</span>
+                    <input
+                      type="text"
+                      disabled={(form.proxyMode ?? 'none') !== 'custom'}
+                      placeholder="http://127.0.0.1:7890 or socks5://127.0.0.1:1080"
+                      value={form.proxyUrl ?? ''}
+                      onChange={(e) => updateField('proxyUrl', e.target.value)}
+                      className="input-theme"
+                      style={{
+                        ...inputStyle,
+                        opacity: (form.proxyMode ?? 'none') === 'custom' ? 1 : 0.45,
+                      }}
+                    />
+                  </label>
+                </div>
+              </section>
+
+              <section
+                className="card-theme smooth-corners"
+                style={{ ...cardSectionStyle, flex: 1 }}
+              >
+                <div style={sectionHeaderStyle}>
+                  <div style={sectionTitleStyle}>External Player</div>
+                  <div style={sectionSubtitleStyle}>
+                    Choose the desktop player used when handing off video streams.
+                  </div>
+                </div>
+
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'minmax(185px, 0.8fr) minmax(220px, 1.2fr)',
+                    gap: 12,
+                  }}
+                >
+                  <div style={fieldLabelStyle}>
+                    <span>Player</span>
+                    <Select
+                      fullWidth
+                      value={form.externalPlayer ?? 'auto'}
+                      onChange={(val) => updateField('externalPlayer', val as ExternalPlayerKind)}
+                      options={[
+                        { value: 'auto', label: 'Auto-detect (mpv / IINA / VLC)' },
+                        { value: 'mpv', label: 'mpv' },
+                        { value: 'iina', label: 'IINA (macOS)' },
+                        { value: 'vlc', label: 'VLC' },
+                        { value: 'custom', label: 'Custom Path' },
+                      ]}
+                    />
+                  </div>
+
+                  <div style={{ ...fieldLabelStyle, minWidth: 0 }}>
+                    <label htmlFor="settings-player-path">Custom Executable Path (optional)</label>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <input
+                        id="settings-player-path"
+                        type="text"
+                        placeholder="/Applications/mpv.app/Contents/MacOS/mpv"
+                        value={form.externalPlayerPath ?? ''}
+                        onChange={(e) => updateField('externalPlayerPath', e.target.value)}
+                        className="input-theme"
+                        style={{ ...inputStyle, flex: 1, minWidth: 0 }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handlePickPlayerExe()}
+                        className="btn-base btn-outline"
+                        style={{ height: 42, padding: '0 16px', fontSize: 13, flexShrink: 0 }}
+                      >
+                        <FolderOpen size={14} />
+                        <span>Pick</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </div>
+
+          <section className="card-theme smooth-corners" style={cardSectionStyle}>
+            <div style={sectionHeaderStyle}>
+              <div style={sectionTitleStyle}>Sites & Sources</div>
+              <div style={sectionSubtitleStyle}>
+                Toggle sections to show or hide them in the sidebar and background checks. Click a
+                row to customize individual sites.
+              </div>
+            </div>
+
+            <div
+              className="card-inset"
+              style={{
+                borderRadius: 16,
+                overflow: 'hidden',
+              }}
+            >
+              {groupedSites.map((group, idx) => {
+                const sectionEnabled = !disabledCategoriesSet.has(group.key);
+                const isExpanded = expandedSections.has(group.key);
+                const groupEnabledCount = group.sites.filter(
+                  (s) => !disabledSet.has(s.key.toLowerCase())
+                ).length;
+
+                const metaLabel = !sectionEnabled
+                  ? `Off · ${group.sites.length} sites`
+                  : groupEnabledCount === group.sites.length
+                    ? `${group.sites.length} sites`
+                    : `${groupEnabledCount} of ${group.sites.length} sites`;
+
+                return (
+                  <div
+                    key={group.key}
+                    style={{
+                      borderTop: idx > 0 ? '1px solid var(--border-hairline)' : undefined,
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 12,
+                        padding: '11px 16px',
+                      }}
+                    >
+                      <button
+                        type="button"
+                        aria-expanded={isExpanded}
+                        onClick={() => handleToggleExpandSection(group.key)}
                         style={{
+                          flex: 1,
+                          minWidth: 0,
                           display: 'flex',
                           alignItems: 'center',
-                          justifyContent: 'space-between',
                           gap: 10,
-                          padding: '6px 10px',
-                          borderRadius: 12,
-                          backgroundColor: 'var(--surface-input-inset)',
-                          border: '1px solid var(--border-hairline)',
+                          background: 'transparent',
+                          border: 'none',
+                          padding: 0,
+                          cursor: 'pointer',
+                          textAlign: 'left',
                         }}
                       >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                          <span
-                            style={{
-                              fontSize: 13.5,
-                              fontWeight: 600,
-                              color: 'var(--text-primary)',
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
-                              whiteSpace: 'nowrap',
-                            }}
-                          >
-                            {s.name}
-                          </span>
-                          {s.supportsCf && (
-                            <span
-                              className="pill-base pill-light"
-                              style={{ fontSize: 10, padding: '1px 6px' }}
-                              title="May require Cloudflare check"
-                            >
-                              CF
-                            </span>
-                          )}
-                        </div>
-                        <Switch
-                          checked={enabled}
-                          onChange={(checked) => void handleToggleSite(s.key, checked)}
+                        <ChevronRight
+                          size={15}
+                          style={{
+                            color: 'var(--text-tertiary)',
+                            flexShrink: 0,
+                            transform: isExpanded ? 'rotate(90deg)' : 'rotate(0deg)',
+                            transition: 'transform 160ms cubic-bezier(0.16, 1, 0.3, 1)',
+                          }}
                         />
+                        <span
+                          style={{
+                            fontSize: 13.5,
+                            fontWeight: 600,
+                            color: sectionEnabled ? 'var(--text-primary)' : 'var(--text-secondary)',
+                          }}
+                        >
+                          {group.label}
+                        </span>
+                        <span
+                          className="font-metric"
+                          style={{
+                            fontSize: 12,
+                            color: 'var(--text-tertiary)',
+                          }}
+                        >
+                          {metaLabel}
+                        </span>
+                      </button>
+
+                      <Switch
+                        checked={sectionEnabled}
+                        ariaLabel={`Toggle ${group.label} section`}
+                        onChange={(checked) => handleToggleSection(group.key, checked)}
+                      />
+                    </div>
+
+                    {isExpanded && (
+                      <div
+                        style={{
+                          display: 'flex',
+                          flexWrap: 'wrap',
+                          gap: 8,
+                          padding: '2px 16px 14px 41px',
+                          opacity: sectionEnabled ? 1 : 0.45,
+                          transition: 'opacity 160ms ease',
+                        }}
+                      >
+                        {group.sites.map((s) => {
+                          const enabled = !disabledSet.has(s.key.toLowerCase());
+                          return (
+                            <button
+                              key={s.key}
+                              type="button"
+                              disabled={!sectionEnabled}
+                              aria-pressed={enabled}
+                              className={enabled ? 'status-pill-success' : undefined}
+                              title={
+                                s.supportsCf
+                                  ? `${s.name} (may require Cloudflare check)`
+                                  : s.name
+                              }
+                              onClick={() => handleToggleSite(s.key, !enabled)}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 6,
+                                height: 30,
+                                padding: '0 11px',
+                                borderRadius: 9999,
+                                fontSize: 12.5,
+                                fontWeight: enabled ? 600 : 500,
+                                cursor: sectionEnabled ? 'pointer' : 'not-allowed',
+                                ...(enabled
+                                  ? {}
+                                  : {
+                                      backgroundColor: 'transparent',
+                                      border: '1px dashed var(--border-hairline)',
+                                      color: 'var(--text-muted)',
+                                    }),
+                                transition:
+                                  'background-color 120ms ease, border-color 120ms ease, color 120ms ease',
+                              }}
+                            >
+                              {enabled && <Check size={12.5} style={{ flexShrink: 0 }} />}
+                              <span>{s.name}</span>
+                            </button>
+                          );
+                        })}
                       </div>
-                    );
-                  })}
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(490px, 1fr))',
+              gap: 16,
+              alignItems: 'stretch',
+            }}
+          >
+            <section className="card-theme smooth-corners" style={cardSectionStyle}>
+              <div style={sectionHeaderStyle}>
+                <div style={sectionTitleStyle}>Legacy Data Migration</div>
+                <div style={sectionSubtitleStyle}>
+                  Import bookmarks, favorite tags, history, Cloudflare sessions, and download queue
+                  items from FetchJAV (<code style={inlineCodeStyle}>~/FetchJAV</code> or{' '}
+                  <code style={inlineCodeStyle}>%APPDATA%/FetchJAV</code>) without modifying the
+                  original files.
                 </div>
               </div>
-            ))}
-          </div>
-        </section>
 
-        <section style={sectionStyle}>
-          <div style={sectionTitleStyle}>Legacy Data Migration</div>
-          <div style={{ fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
-            Import bookmarks, favorite tags, history, Cloudflare sessions, and download queue items from
-            FetchJAV (<code style={inlineCodeStyle}>~/FetchJAV</code> or{' '}
-            <code style={inlineCodeStyle}>%APPDATA%/FetchJAV</code>) without modifying the original files.
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-            <button
-              type="button"
-              disabled={importing}
-              onClick={() => void handleImportLegacy()}
-              className="btn-base btn-outline"
-              style={{ height: 38, padding: '0 16px', fontSize: 13, borderRadius: 9999 }}
-            >
-              <RefreshCw size={14} />
-              <span>{importing ? 'Importing…' : 'Re-import Legacy Data'}</span>
-            </button>
-            {importNotice && (
-              <span
-                className="pill-base pill-info"
-                style={{ fontSize: 12, whiteSpace: 'normal', borderRadius: 14, padding: '5px 12px' }}
+              <div
+                style={{
+                  marginTop: 'auto',
+                  display: 'flex',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: 12,
+                }}
               >
-                {importNotice}
-              </span>
-            )}
-          </div>
-        </section>
-
-        <section style={sectionStyle}>
-          <div style={sectionTitleStyle}>Updates</div>
-          <div style={{ fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
-            Current version:{' '}
-            <code style={inlineCodeStyle}>{appVersion ? `v${appVersion}` : '…'}</code>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-            <button
-              type="button"
-              disabled={checkingUpdate}
-              onClick={() => void handleCheckForUpdates()}
-              className="btn-base btn-outline"
-              style={{ height: 38, padding: '0 16px', fontSize: 13, borderRadius: 9999 }}
-            >
-              <RefreshCw size={14} />
-              <span>{checkingUpdate ? 'Checking…' : 'Check for Updates'}</span>
-            </button>
-
-            {updateResult?.status === 'up-to-date' && (
-              <span
-                className="pill-base pill-info"
-                style={{ fontSize: 12, borderRadius: 14, padding: '5px 12px' }}
-              >
-                You’re on the latest version ({updateResult.tagName ?? `v${updateResult.latestVersion}`}).
-              </span>
-            )}
-
-            {updateResult?.status === 'update-available' && (
-              <>
-                <span
-                  className="pill-base pill-info"
-                  style={{ fontSize: 12, borderRadius: 14, padding: '5px 12px' }}
+                <button
+                  type="button"
+                  disabled={importing}
+                  onClick={() => void handleImportLegacy()}
+                  className="btn-base btn-outline"
+                  style={{ height: 38, padding: '0 16px', fontSize: 13, borderRadius: 9999 }}
                 >
-                  New version available: {updateResult.tagName ?? `v${updateResult.latestVersion}`}
-                </span>
-                {(updateResult.asset?.downloadUrl ?? updateResult.releaseUrl) && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void window.api.openExternalUrl(
-                        (updateResult.asset?.downloadUrl ?? updateResult.releaseUrl)!
-                      )
-                    }
-                    className="btn-base btn-primary"
-                    style={{ height: 36, padding: '0 14px', fontSize: 12.5, borderRadius: 9999 }}
+                  <RefreshCw size={14} />
+                  <span>{importing ? 'Importing…' : 'Re-import Legacy Data'}</span>
+                </button>
+                {importNotice && (
+                  <span
+                    className="pill-base pill-info"
+                    style={{ fontSize: 12, whiteSpace: 'normal', borderRadius: 14, padding: '5px 12px' }}
                   >
-                    <Download size={13.5} />
-                    <span>{updateResult.asset ? `Download ${updateResult.asset.name}` : 'View Release'}</span>
-                  </button>
+                    {importNotice}
+                  </span>
                 )}
-                {updateResult.releaseUrl && updateResult.asset && (
-                  <button
-                    type="button"
-                    onClick={() => void window.api.openExternalUrl(updateResult.releaseUrl!)}
-                    className="btn-base btn-outline"
-                    style={{ height: 36, padding: '0 14px', fontSize: 12.5, borderRadius: 9999 }}
-                  >
-                    <ExternalLink size={13} />
-                    <span>Release Notes</span>
-                  </button>
-                )}
-              </>
-            )}
+              </div>
+            </section>
 
-            {updateResult?.status === 'error' && (
-              <span
-                className="pill-base pill-light"
-                style={{ fontSize: 12, whiteSpace: 'normal', borderRadius: 14, padding: '5px 12px' }}
+            <section className="card-theme smooth-corners" style={cardSectionStyle}>
+              <div style={sectionHeaderStyle}>
+                <div style={sectionTitleStyle}>Updates</div>
+                <div style={sectionSubtitleStyle}>
+                  Current version:{' '}
+                  <code style={inlineCodeStyle}>{appVersion ? `v${appVersion}` : '…'}</code>
+                </div>
+              </div>
+
+              <div
+                style={{
+                  marginTop: 'auto',
+                  display: 'flex',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: 12,
+                }}
               >
-                {updateResult.error || 'Could not check for updates.'}
-              </span>
-            )}
+                <button
+                  type="button"
+                  disabled={checkingUpdate}
+                  onClick={() => void handleCheckForUpdates()}
+                  className="btn-base btn-outline"
+                  style={{ height: 38, padding: '0 16px', fontSize: 13, borderRadius: 9999 }}
+                >
+                  <RefreshCw size={14} />
+                  <span>{checkingUpdate ? 'Checking…' : 'Check for Updates'}</span>
+                </button>
+
+                {updateResult?.status === 'up-to-date' && (
+                  <span
+                    className="pill-base pill-info"
+                    style={{ fontSize: 12, borderRadius: 14, padding: '5px 12px' }}
+                  >
+                    You’re on the latest version ({updateResult.tagName ?? `v${updateResult.latestVersion}`}).
+                  </span>
+                )}
+
+                {updateResult?.status === 'update-available' && (
+                  <>
+                    <span
+                      className="pill-base pill-info"
+                      style={{ fontSize: 12, borderRadius: 14, padding: '5px 12px' }}
+                    >
+                      New version available: {updateResult.tagName ?? `v${updateResult.latestVersion}`}
+                    </span>
+                    {(updateResult.asset?.downloadUrl ?? updateResult.releaseUrl) && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void window.api.openExternalUrl(
+                            (updateResult.asset?.downloadUrl ?? updateResult.releaseUrl)!
+                          )
+                        }
+                        className="btn-base btn-primary"
+                        style={{ height: 36, padding: '0 14px', fontSize: 12.5, borderRadius: 9999 }}
+                      >
+                        <Download size={13.5} />
+                        <span>{updateResult.asset ? `Download ${updateResult.asset.name}` : 'View Release'}</span>
+                      </button>
+                    )}
+                    {updateResult.releaseUrl && updateResult.asset && (
+                      <button
+                        type="button"
+                        onClick={() => void window.api.openExternalUrl(updateResult.releaseUrl!)}
+                        className="btn-base btn-outline"
+                        style={{ height: 36, padding: '0 14px', fontSize: 12.5, borderRadius: 9999 }}
+                      >
+                        <ExternalLink size={13} />
+                        <span>Release Notes</span>
+                      </button>
+                    )}
+                  </>
+                )}
+
+                {updateResult?.status === 'error' && (
+                  <span
+                    className="pill-base pill-light"
+                    style={{ fontSize: 12, whiteSpace: 'normal', borderRadius: 14, padding: '5px 12px' }}
+                  >
+                    {updateResult.error || 'Could not check for updates.'}
+                  </span>
+                )}
+              </div>
+            </section>
           </div>
-        </section>
         </div>
       </div>
     </form>
+
+    {pendingNavTab &&
+      createPortal(
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="unsaved-settings-title"
+          onClick={() => {
+            if (!saving) onCancelPendingNav();
+          }}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 'var(--z-confirm)' as unknown as number,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 24,
+            backgroundColor: 'rgba(6, 8, 14, 0.56)',
+            animation: 'harbour-backdrop-in 180ms ease-out both',
+          }}
+        >
+          <div
+            className="modal-surface smooth-corners app-no-drag"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: 440,
+              padding: '24px 24px 20px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 16,
+              animation: 'harbour-modal-in 220ms cubic-bezier(0.16, 1, 0.3, 1) both',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
+              <div
+                style={{
+                  width: 36,
+                  height: 36,
+                  borderRadius: 10,
+                  backgroundColor: 'rgba(245, 158, 11, 0.14)',
+                  color: '#d97706',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                }}
+              >
+                <AlertTriangle size={18} />
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <h3
+                  id="unsaved-settings-title"
+                  style={{
+                    margin: 0,
+                    fontSize: 15.5,
+                    fontWeight: 600,
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  Unsaved Changes
+                </h3>
+                <p
+                  style={{
+                    margin: 0,
+                    fontSize: 13,
+                    lineHeight: 1.5,
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  You have unsaved changes in Settings. Save them before leaving, or discard your
+                  changes?
+                </p>
+              </div>
+            </div>
+
+            {saveNotice?.isError && (
+              <div className="pill-base pill-error" style={{ fontSize: 12, borderRadius: 12 }}>
+                {saveNotice.text}
+              </div>
+            )}
+
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'flex-end',
+                gap: 8,
+                flexWrap: 'wrap',
+              }}
+            >
+              <button
+                type="button"
+                disabled={saving}
+                onClick={onCancelPendingNav}
+                className="btn-base btn-ghost"
+                style={{ height: 36, padding: '0 14px', fontSize: 13, borderRadius: 9999 }}
+              >
+                Keep Editing
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={handleDiscardAndLeave}
+                className="btn-base btn-outline"
+                style={{ height: 36, padding: '0 14px', fontSize: 13, borderRadius: 9999 }}
+              >
+                Discard
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void handleSaveAndLeave()}
+                className="btn-base btn-primary"
+                style={{ height: 36, padding: '0 16px', fontSize: 13, borderRadius: 9999 }}
+              >
+                <Save size={13.5} />
+                <span>{saving ? 'Saving…' : 'Save & Leave'}</span>
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+    </>
   );
 }
 
-const sectionStyle: React.CSSProperties = {
+const cardSectionStyle: React.CSSProperties = {
   display: 'flex',
   flexDirection: 'column',
-  gap: 14,
+  gap: 16,
+  padding: '20px 22px',
+  borderRadius: 20,
+  minWidth: 0,
+};
+
+const sectionHeaderStyle: React.CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 4,
 };
 
 const sectionTitleStyle: React.CSSProperties = {
   fontSize: 15,
   fontWeight: 600,
   color: 'var(--text-primary)',
+};
+
+const sectionSubtitleStyle: React.CSSProperties = {
+  fontSize: 12.5,
+  color: 'var(--text-secondary)',
+  lineHeight: 1.5,
 };
 
 const fieldLabelStyle: React.CSSProperties = {

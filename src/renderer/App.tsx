@@ -1,14 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type {
-  BrowseResult,
-  DownloadEnqueueItem,
-  DownloadSummary,
-  SidecarStatus,
-  SiteInfo,
-  SiteProbeResult,
-  UpdateCheckResult,
-  VideoCard,
+import {
+  DEFAULT_DISABLED_CATEGORIES,
+  type BrowseResult,
+  type DownloadEnqueueItem,
+  type DownloadSummary,
+  type SidecarStatus,
+  type SiteCategory,
+  type SiteInfo,
+  type SiteProbeResult,
+  type UpdateCheckResult,
+  type VideoCard,
 } from '../shared/ipc';
 import type { HarbourApi } from '../preload/index';
 import {
@@ -133,6 +135,8 @@ export function App(): React.ReactElement {
   const [showSplash, setShowSplash] = useState(true);
   const [showStarPrompt, setShowStarPrompt] = useState(false);
   const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null);
+  const [settingsDirty, setSettingsDirty] = useState(false);
+  const [pendingNavTab, setPendingNavTab] = useState<NavTab | null>(null);
   const [probeResults, setProbeResults] = useState<Record<string, SiteProbeResult>>({});
   const [verifyingSite, setVerifyingSite] = useState<string | null>(null);
   const [cfBatchState, setCfBatchState] = useState<{
@@ -216,11 +220,39 @@ export function App(): React.ReactElement {
     () => new Set((settingsQuery.data?.disabledSites ?? []).map((s) => s.toLowerCase())),
     [settingsQuery.data?.disabledSites]
   );
+  const disabledCategoriesSet = useMemo(
+    () =>
+      new Set<SiteCategory>(
+        (settingsQuery.data?.disabledCategories ?? DEFAULT_DISABLED_CATEGORIES).map(
+          (c) => c.toLowerCase() as SiteCategory
+        )
+      ),
+    [settingsQuery.data?.disabledCategories]
+  );
 
   const enabledSites = useMemo(
-    () => allSites.filter((s) => !disabledSitesSet.has(s.key.toLowerCase())),
-    [allSites, disabledSitesSet]
+    () =>
+      allSites.filter(
+        (s) =>
+          !disabledSitesSet.has(s.key.toLowerCase()) &&
+          !disabledCategoriesSet.has((s.category ?? 'classic') as SiteCategory)
+      ),
+    [allSites, disabledSitesSet, disabledCategoriesSet]
   );
+
+  useEffect(() => {
+    if (
+      (tab === 'jav' ||
+        tab === 'hentai' ||
+        tab === 'albums' ||
+        tab === 'desi' ||
+        tab === 'classic' ||
+        tab === 'extreme') &&
+      disabledCategoriesSet.has(tab)
+    ) {
+      setTab('home');
+    }
+  }, [tab, disabledCategoriesSet]);
 
   const enabledVideoSites = useMemo(
     () => enabledSites.filter((s) => (s.kind ?? 'video') === 'video'),
@@ -312,11 +344,21 @@ export function App(): React.ReactElement {
     [queryClient]
   );
 
-  // Run parallel platform availability probes in the background as soon as the sidecar is ready.
+  // Run parallel platform availability probes in the background once sidecar, sites, and settings are ready.
   useEffect(() => {
     if (!sidecarReady) {
       probedOnReadyRef.current.clear();
       return;
+    }
+    if (!settingsQuery.isSuccess || !sitesQuery.isSuccess) {
+      return;
+    }
+    const enabledKeys = new Set(enabledSites.map((s) => s.key));
+    for (const s of allSites) {
+      if (!enabledKeys.has(s.key)) {
+        probedOnReadyRef.current.delete(s.key);
+        siteProbeRunRef.current[s.key] = (siteProbeRunRef.current[s.key] ?? 0) + 1;
+      }
     }
     const unprobed = enabledSites.filter((s) => !probedOnReadyRef.current.has(s.key));
     if (unprobed.length === 0) return;
@@ -324,7 +366,7 @@ export function App(): React.ReactElement {
       probedOnReadyRef.current.add(s.key);
     }
     probeSiteList(unprobed);
-  }, [sidecarReady, enabledSites, probeSiteList]);
+  }, [sidecarReady, settingsQuery.isSuccess, sitesQuery.isSuccess, allSites, enabledSites, probeSiteList]);
 
   const verifySingleSiteOnce = useCallback(
     async (siteKey: string): Promise<boolean> => {
@@ -583,8 +625,14 @@ export function App(): React.ReactElement {
 
   const tabRef = useRef(tab);
   tabRef.current = tab;
+  const settingsDirtyRef = useRef(settingsDirty);
+  settingsDirtyRef.current = settingsDirty;
 
   const handleSidebarNav = useCallback((id: NavTab) => {
+    if (tabRef.current === 'settings' && id !== 'settings' && settingsDirtyRef.current) {
+      setPendingNavTab(id);
+      return;
+    }
     setPreviewVideo(null);
     if (tabRef.current === id) {
       if (id === 'jav' || id === 'hentai' || id === 'classic' || id === 'desi' || id === 'extreme') {
@@ -672,7 +720,12 @@ export function App(): React.ReactElement {
         </defs>
       </svg>
 
-      <Sidebar activeTab={tab} isMac={isMac} onSelectTab={handleSidebarNav} />
+      <Sidebar
+        activeTab={tab}
+        isMac={isMac}
+        disabledCategories={disabledCategoriesSet}
+        onSelectTab={handleSidebarNav}
+      />
 
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0, isolation: 'isolate' }}>
         <TitleBar
@@ -760,37 +813,39 @@ export function App(): React.ReactElement {
             </div>
           )}
 
-          <div
-            style={{
-              display: tab === 'albums' && !previewVideo ? 'flex' : 'none',
-              flex: 1,
-              flexDirection: 'column',
-              minHeight: 0,
-            }}
-          >
-            <AlbumsBrowseView
-              sites={enabledAlbumSites}
-              totalCategorySites={
-                allSites.filter((s) => (s.kind ?? 'video') === 'album').length
-              }
-              sidecar={sidecar}
-              probeResults={probeResults}
-              verifyingSite={verifyingSite}
-              cfBatchProgress={cfBatchState?.category === 'albums' ? cfBatchState.progress : null}
-              cfBannerDismissed={Boolean(cfBannerDismissedTabs.albums)}
-              onVerifyCf={(sKey) => void handleVerifyCfSite(sKey)}
-              onVerifyAllCf={(sKeys) => void handleVerifyCategoryCf('albums', sKeys)}
-              sidecarReady={sidecarReady}
-              isActive={tab === 'albums' && !previewVideo}
-              state={albumTabState}
-              onStateChange={setAlbumTabState}
-              downloadsByUrl={downloadsByUrl}
-              onEnqueueItems={handleEnqueueItems}
-              onCancelDownload={handleCancelDownload}
-              onCheckAvailability={() => handleCheckTabAvailability('albums')}
-              onOpenSettings={() => handleSidebarNav('settings')}
-            />
-          </div>
+          {!disabledCategoriesSet.has('albums') && (
+            <div
+              style={{
+                display: tab === 'albums' && !previewVideo ? 'flex' : 'none',
+                flex: 1,
+                flexDirection: 'column',
+                minHeight: 0,
+              }}
+            >
+              <AlbumsBrowseView
+                sites={enabledAlbumSites}
+                totalCategorySites={
+                  allSites.filter((s) => (s.kind ?? 'video') === 'album').length
+                }
+                sidecar={sidecar}
+                probeResults={probeResults}
+                verifyingSite={verifyingSite}
+                cfBatchProgress={cfBatchState?.category === 'albums' ? cfBatchState.progress : null}
+                cfBannerDismissed={Boolean(cfBannerDismissedTabs.albums)}
+                onVerifyCf={(sKey) => void handleVerifyCfSite(sKey)}
+                onVerifyAllCf={(sKeys) => void handleVerifyCategoryCf('albums', sKeys)}
+                sidecarReady={sidecarReady}
+                isActive={tab === 'albums' && !previewVideo}
+                state={albumTabState}
+                onStateChange={setAlbumTabState}
+                downloadsByUrl={downloadsByUrl}
+                onEnqueueItems={handleEnqueueItems}
+                onCancelDownload={handleCancelDownload}
+                onCheckAvailability={() => handleCheckTabAvailability('albums')}
+                onOpenSettings={() => handleSidebarNav('settings')}
+              />
+            </div>
+          )}
 
           {tab === 'downloads' && !previewVideo && (
             <DownloadsPage
@@ -803,7 +858,19 @@ export function App(): React.ReactElement {
             />
           )}
 
-          {tab === 'settings' && !previewVideo && <SettingsPage />}
+          {tab === 'settings' && !previewVideo && (
+            <SettingsPage
+              onDirtyChange={setSettingsDirty}
+              pendingNavTab={pendingNavTab}
+              onCancelPendingNav={() => setPendingNavTab(null)}
+              onConfirmLeave={(targetTab) => {
+                setPendingNavTab(null);
+                setSettingsDirty(false);
+                setPreviewVideo(null);
+                setTab(targetTab);
+              }}
+            />
+          )}
         </main>
       </div>
 

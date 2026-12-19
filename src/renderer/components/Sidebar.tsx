@@ -10,6 +10,7 @@ import {
   Sparkles,
   Tv,
 } from 'lucide-react';
+import type { SiteCategory } from '../../shared/ipc';
 
 export type NavTab =
   | 'home'
@@ -43,14 +44,19 @@ const NAV_SECTIONS: Array<
 interface SidebarProps {
   activeTab: NavTab;
   isMac: boolean;
+  disabledCategories?: ReadonlySet<SiteCategory>;
   onSelectTab: (id: NavTab) => void;
 }
 
 export const Sidebar = React.memo(function Sidebar({
   activeTab,
   isMac,
+  disabledCategories,
   onSelectTab,
 }: SidebarProps): React.ReactElement {
+  const visibleSections = NAV_SECTIONS.map((group) =>
+    group.filter((item) => !disabledCategories?.has(item.id as SiteCategory))
+  ).filter((group) => group.length > 0);
   return (
     <div style={{ width: 74, flexShrink: 0, height: '100%', position: 'relative', zIndex: 60 }}>
       <aside
@@ -78,7 +84,7 @@ export const Sidebar = React.memo(function Sidebar({
           }}
         />
 
-        {NAV_SECTIONS.map((group, groupIdx) => (
+        {visibleSections.map((group, groupIdx) => (
           <React.Fragment key={groupIdx}>
             {groupIdx > 0 && (
               <div

@@ -1,13 +1,15 @@
-import type {
-  AppSettings,
-  BookmarkSummary,
-  BrowseResult,
-  DownloadMode,
-  DownloadState,
-  DownloadSummary,
-  ErrorCode,
-  HistoryEntry,
-  SiteSession,
+import {
+  DEFAULT_DISABLED_CATEGORIES,
+  type AppSettings,
+  type BookmarkSummary,
+  type BrowseResult,
+  type DownloadMode,
+  type DownloadState,
+  type DownloadSummary,
+  type ErrorCode,
+  type HistoryEntry,
+  type SiteCategory,
+  type SiteSession,
 } from '../../shared/ipc';
 import { getDatabase } from './sqlite';
 
@@ -326,6 +328,29 @@ export function markStarPromptDismissed(starred = false): void {
 // Settings & Downloads (SSOT)
 // ---------------------------------------------------------------------------
 
+const VALID_SITE_CATEGORIES = new Set<SiteCategory>([
+  'jav',
+  'hentai',
+  'classic',
+  'albums',
+  'desi',
+  'extreme',
+]);
+
+function normalizeDisabledCategories(raw: unknown): SiteCategory[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SiteCategory[] = [];
+  const seen = new Set<SiteCategory>();
+  for (const item of raw) {
+    const val = String(item).trim().toLowerCase() as SiteCategory;
+    if (VALID_SITE_CATEGORIES.has(val) && !seen.has(val)) {
+      seen.add(val);
+      out.push(val);
+    }
+  }
+  return out;
+}
+
 export function getAppSettings(defaultDestDir: string): AppSettings {
   const db = getDatabase();
   const row = db
@@ -361,6 +386,7 @@ export function getAppSettings(defaultDestDir: string): AppSettings {
     externalPlayer: 'auto',
     externalPlayerPath: '',
     disabledSites: [],
+    disabledCategories: [...DEFAULT_DISABLED_CATEGORIES],
   };
   if (!row) return defaults;
   try {
@@ -370,6 +396,10 @@ export function getAppSettings(defaultDestDir: string): AppSettings {
           new Set(parsed.disabledSites.map((s) => String(s).trim().toLowerCase()).filter(Boolean))
         )
       : [];
+    const disabledCategories =
+      parsed.disabledCategories === undefined
+        ? [...DEFAULT_DISABLED_CATEGORIES]
+        : normalizeDisabledCategories(parsed.disabledCategories);
     return {
       destDir: parsed.destDir || defaults.destDir,
       maxConcurrentDownloads: Math.max(1, Math.min(6, Number(parsed.maxConcurrentDownloads) || 3)),
@@ -382,6 +412,7 @@ export function getAppSettings(defaultDestDir: string): AppSettings {
       externalPlayer: parsed.externalPlayer ?? 'auto',
       externalPlayerPath: parsed.externalPlayerPath ?? '',
       disabledSites,
+      disabledCategories,
     };
   } catch {
     return defaults;
@@ -397,6 +428,10 @@ export function setAppSettings(settings: AppSettings): AppSettings {
         new Set(settings.disabledSites.map((s) => String(s).trim().toLowerCase()).filter(Boolean))
       )
     : [];
+  const disabledCategories =
+    settings.disabledCategories === undefined
+      ? [...DEFAULT_DISABLED_CATEGORIES]
+      : normalizeDisabledCategories(settings.disabledCategories);
   const normalized: AppSettings = {
     ...settings,
     maxConcurrentDownloads: Math.max(1, Math.min(6, Number(settings.maxConcurrentDownloads) || 3)),
@@ -408,6 +443,7 @@ export function setAppSettings(settings: AppSettings): AppSettings {
     externalPlayer: settings.externalPlayer ?? 'auto',
     externalPlayerPath: (settings.externalPlayerPath ?? '').trim(),
     disabledSites,
+    disabledCategories,
   };
   db.prepare(
     `INSERT INTO settings (key, value) VALUES ('app_settings', ?)

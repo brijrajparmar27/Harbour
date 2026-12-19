@@ -4,6 +4,7 @@ interface SwitchProps {
   checked: boolean;
   onChange: (checked: boolean) => void;
   label?: string;
+  ariaLabel?: string;
   disabled?: boolean;
 }
 
@@ -11,6 +12,7 @@ export function Switch({
   checked,
   onChange,
   label,
+  ariaLabel,
   disabled = false,
 }: SwitchProps): React.ReactElement {
   return (
@@ -28,6 +30,7 @@ export function Switch({
         type="button"
         role="switch"
         aria-checked={checked}
+        aria-label={ariaLabel}
         disabled={disabled}
         onClick={() => !disabled && onChange(!checked)}
         style={{
