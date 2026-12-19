@@ -283,7 +283,7 @@ const UnifiedCardDownloadButton = React.memo(function UnifiedCardDownloadButton(
         className="pill-base pill-info"
         style={{ padding: '4px 10px', gap: 5, fontSize: 11, fontWeight: 600, flexShrink: 0 }}
       >
-        <WindowsBootSpinner size={11} dotSize={1.8} color="#93c5fd" label="Resolving" />
+        <WindowsBootSpinner size={11} dotSize={1.8} color="currentColor" label="Resolving" />
         <span>Loading…</span>
       </span>
     );
@@ -425,7 +425,7 @@ const UnifiedAlbumCard = React.memo(function UnifiedAlbumCard({
           width: '100%',
           aspectRatio: '16 / 10',
           borderRadius: 14,
-          background: 'rgba(11, 11, 15, 0.14)',
+          background: 'var(--surface-media)',
           overflow: 'hidden',
           display: 'flex',
           alignItems: 'center',

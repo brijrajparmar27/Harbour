@@ -98,10 +98,12 @@ function MediaLoadErrorState({
   message,
   onRetry,
   compact = false,
+  onDarkBackdrop = false,
 }: {
   message: string;
   onRetry: () => void;
   compact?: boolean;
+  onDarkBackdrop?: boolean;
 }): React.ReactElement {
   return (
     <div
@@ -114,12 +116,27 @@ function MediaLoadErrorState({
         textAlign: 'center',
         gap: compact ? 8 : 10,
         padding: compact ? '28px 16px' : '32px 24px',
-        color: '#fca5a5',
+        color: onDarkBackdrop ? '#fca5a5' : 'var(--text-primary)',
       }}
     >
-      <AlertCircle size={compact ? 22 : 28} color="#f87171" />
-      <div style={{ fontSize: 13, fontWeight: 600, color: '#fecaca' }}>{message}</div>
-      <div style={{ fontSize: 11.5, color: '#9ca3af', maxWidth: 340, lineHeight: 1.45 }}>
+      <AlertCircle size={compact ? 22 : 28} color={onDarkBackdrop ? '#f87171' : '#e5484d'} />
+      <div
+        style={{
+          fontSize: 13,
+          fontWeight: 600,
+          color: onDarkBackdrop ? '#fecaca' : 'var(--text-primary)',
+        }}
+      >
+        {message}
+      </div>
+      <div
+        style={{
+          fontSize: 11.5,
+          color: onDarkBackdrop ? '#9ca3af' : 'var(--text-secondary)',
+          maxWidth: 340,
+          lineHeight: 1.45,
+        }}
+      >
         If the media server is unreachable, check your proxy or network settings in Settings.
       </div>
       <button
@@ -135,8 +152,9 @@ function MediaLoadErrorState({
           padding: '0 14px',
           fontSize: 12,
           borderRadius: 9999,
-          color: '#f3f4f6',
-          borderColor: 'rgba(248, 113, 113, 0.45)',
+          ...(onDarkBackdrop
+            ? { color: '#f3f4f6', borderColor: 'rgba(248, 113, 113, 0.45)' }
+            : {}),
         }}
       >
         <RotateCcw size={13} />
@@ -196,12 +214,13 @@ function ResilientMediaImage({
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          background: mode === 'list' ? 'rgba(11, 13, 18, 0.65)' : 'transparent',
+          background: mode === 'list' ? 'var(--surface-inset)' : 'transparent',
         }}
       >
         <MediaLoadErrorState
           message={errorMsg || 'Failed to load full-resolution image.'}
           compact={mode === 'list'}
+          onDarkBackdrop={mode === 'lightbox'}
           onRetry={() => {
             setErrorMsg('');
             setStatus('loading');
@@ -223,7 +242,7 @@ function ResilientMediaImage({
             justifyContent: 'center',
             gap: 12,
             padding: mode === 'list' ? 36 : 24,
-            color: '#9ca3af',
+            color: mode === 'lightbox' ? '#9ca3af' : 'var(--text-secondary)',
             fontSize: 13,
           }}
         >
@@ -523,6 +542,7 @@ const PostDownloadAllControl = React.memo(function PostDownloadAllControl({
   if (stats.total > 0 && stats.completed === stats.total && stats.active.length === 0) {
     return (
       <span
+        className="status-pill-success"
         style={{
           display: 'inline-flex',
           alignItems: 'center',
@@ -530,9 +550,6 @@ const PostDownloadAllControl = React.memo(function PostDownloadAllControl({
           height: 34,
           padding: '0 12px',
           borderRadius: 999,
-          background: 'rgba(16, 185, 129, 0.16)',
-          border: '1px solid rgba(16, 185, 129, 0.4)',
-          color: '#34d399',
           fontSize: 12.5,
           fontWeight: 600,
           flexShrink: 0,
@@ -554,6 +571,7 @@ const PostDownloadAllControl = React.memo(function PostDownloadAllControl({
         type="button"
         title="Click to cancel queued/active downloads"
         onClick={() => onCancelDownloads(stats.active)}
+        className="status-pill-info"
         style={{
           position: 'relative',
           display: 'inline-flex',
@@ -562,9 +580,6 @@ const PostDownloadAllControl = React.memo(function PostDownloadAllControl({
           height: 34,
           padding: '0 12px',
           borderRadius: 999,
-          background: 'rgba(37, 99, 235, 0.16)',
-          border: '1px solid rgba(59, 130, 246, 0.45)',
-          color: '#93c5fd',
           fontSize: 12.5,
           fontWeight: 600,
           overflow: 'hidden',
@@ -580,12 +595,12 @@ const PostDownloadAllControl = React.memo(function PostDownloadAllControl({
               transform: `scaleX(${stats.percent / 100})`,
               transformOrigin: 'left',
               transition: 'transform 150ms linear',
-              background: 'rgba(59, 130, 246, 0.3)',
+              background: 'var(--status-fill)',
               pointerEvents: 'none',
             }}
           />
         )}
-        <WindowsBootSpinner size={13} dotSize={2.2} color="#93c5fd" label="Downloading media" />
+        <WindowsBootSpinner size={13} dotSize={2.2} color="currentColor" label="Downloading media" />
         <span style={{ position: 'relative', zIndex: 1 }}>{label}</span>
       </button>
     );
@@ -728,7 +743,7 @@ const PostSummaryCard = React.memo(function PostSummaryCard({
           width: '100%',
           aspectRatio: '16 / 10',
           borderRadius: 14,
-          background: 'rgba(11, 11, 15, 0.16)',
+          background: 'var(--surface-media)',
           overflow: 'hidden',
           display: 'flex',
           alignItems: 'center',
@@ -1928,14 +1943,12 @@ export function CoomerPage({
                       <div
                         key={item.id}
                         onClick={() => setLightboxItemId(item.id)}
-                        className="media-hover-container"
+                        className="media-hover-container media-grid-tile"
                         style={{
                           position: 'relative',
                           aspectRatio: '16 / 10',
                           borderRadius: 12,
                           overflow: 'hidden',
-                          background: '#0b0d12',
-                          border: '1px solid #202534',
                           cursor: 'pointer',
                           display: 'flex',
                           alignItems: 'center',
@@ -1979,7 +1992,7 @@ export function CoomerPage({
                                 textOverflow: 'ellipsis',
                                 whiteSpace: 'nowrap',
                                 fontSize: 11,
-                                color: '#cbd5e1',
+                                color: 'var(--media-tile-label, #cbd5e1)',
                               }}
                             >
                               {item.filename}
@@ -2028,6 +2041,7 @@ export function CoomerPage({
                                 <MediaLoadErrorState
                                   message={previewError}
                                   compact
+                                  onDarkBackdrop
                                   onRetry={() => setPreviewRetryNonce((n) => n + 1)}
                                 />
                               )}
@@ -2244,6 +2258,7 @@ export function CoomerPage({
                       {previewError && (
                         <MediaLoadErrorState
                           message={previewError}
+                          onDarkBackdrop
                           onRetry={() => setPreviewRetryNonce((n) => n + 1)}
                         />
                       )}

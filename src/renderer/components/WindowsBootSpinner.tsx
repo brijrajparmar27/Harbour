@@ -12,7 +12,7 @@ interface WindowsBootSpinnerProps {
 export function WindowsBootSpinner({
   size = 38,
   dotSize = 5,
-  color = '#60a5fa',
+  color = 'var(--spinner-color, #2563eb)',
   label = 'Loading',
 }: WindowsBootSpinnerProps): React.ReactElement {
   return (

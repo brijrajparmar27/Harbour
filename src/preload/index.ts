@@ -41,6 +41,8 @@ const api = {
   toggleMaximizeWindow: (): Promise<boolean> => ipcRenderer.invoke('window:toggleMaximize'),
   closeWindow: (): Promise<void> => ipcRenderer.invoke('window:close'),
   isWindowMaximized: (): Promise<boolean> => ipcRenderer.invoke('window:isMaximized'),
+  setWindowTheme: (theme: 'light' | 'dark'): Promise<void> =>
+    ipcRenderer.invoke('window:setTheme', theme),
   onWindowMaximizedChanged: (callback: (maximized: boolean) => void): (() => void) => {
     const listener = (_event: Electron.IpcRendererEvent, maximized: boolean) => {
       callback(maximized);

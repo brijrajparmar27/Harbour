@@ -305,6 +305,7 @@ const AlbumDownloadControl = React.memo(function AlbumDownloadControl({
   if (resolving) {
     return (
       <span
+        className={isHeader ? 'status-pill-info' : undefined}
         style={{
           display: 'inline-flex',
           alignItems: 'center',
@@ -312,14 +313,18 @@ const AlbumDownloadControl = React.memo(function AlbumDownloadControl({
           height: isHeader ? 34 : 28,
           padding: isHeader ? '0 14px' : '0 10px',
           borderRadius: 999,
-          background: 'rgba(59, 130, 246, 0.16)',
-          border: '1px solid rgba(59, 130, 246, 0.4)',
-          color: '#93c5fd',
+          ...(isHeader
+            ? {}
+            : {
+                background: 'rgba(15, 17, 21, 0.88)',
+                border: '1px solid rgba(59, 130, 246, 0.45)',
+                color: '#93c5fd',
+              }),
           fontSize: 12,
           fontWeight: 600,
         }}
       >
-        <WindowsBootSpinner size={12} dotSize={2.2} color="#93c5fd" label="Resolving album" />
+        <WindowsBootSpinner size={12} dotSize={2.2} color="currentColor" label="Resolving album" />
         <span>Fetching…</span>
       </span>
     );
@@ -334,6 +339,7 @@ const AlbumDownloadControl = React.memo(function AlbumDownloadControl({
           e.stopPropagation();
           onCancelDownloads(stats.active);
         }}
+        className={isHeader ? 'status-pill-info' : undefined}
         style={{
           position: 'relative',
           display: 'inline-flex',
@@ -342,9 +348,13 @@ const AlbumDownloadControl = React.memo(function AlbumDownloadControl({
           height: isHeader ? 34 : 28,
           padding: isHeader ? '0 14px' : '0 10px',
           borderRadius: 999,
-          background: 'rgba(15, 17, 21, 0.88)',
-          border: '1px solid rgba(59, 130, 246, 0.55)',
-          color: '#93c5fd',
+          ...(isHeader
+            ? {}
+            : {
+                background: 'rgba(15, 17, 21, 0.88)',
+                border: '1px solid rgba(59, 130, 246, 0.55)',
+                color: '#93c5fd',
+              }),
           fontSize: 12,
           fontWeight: 600,
           overflow: 'hidden',
@@ -358,7 +368,7 @@ const AlbumDownloadControl = React.memo(function AlbumDownloadControl({
             transform: `scaleX(${stats.avgPct / 100})`,
             transformOrigin: 'left',
             transition: 'transform 150ms linear',
-            background: 'rgba(59, 130, 246, 0.35)',
+            background: isHeader ? 'var(--status-fill)' : 'rgba(59, 130, 246, 0.35)',
             pointerEvents: 'none',
           }}
         />
@@ -373,6 +383,7 @@ const AlbumDownloadControl = React.memo(function AlbumDownloadControl({
   if (stats.total > 0 && stats.completed === stats.total) {
     return (
       <span
+        className={isHeader ? 'status-pill-success' : undefined}
         style={{
           display: 'inline-flex',
           alignItems: 'center',
@@ -380,9 +391,13 @@ const AlbumDownloadControl = React.memo(function AlbumDownloadControl({
           height: isHeader ? 34 : 28,
           padding: isHeader ? '0 14px' : '0 10px',
           borderRadius: 999,
-          background: 'rgba(11, 32, 25, 0.8)',
-          border: '1px solid rgba(16, 185, 129, 0.5)',
-          color: '#34d399',
+          ...(isHeader
+            ? {}
+            : {
+                background: 'rgba(11, 32, 25, 0.88)',
+                border: '1px solid rgba(16, 185, 129, 0.5)',
+                color: '#34d399',
+              }),
           fontSize: 12,
           fontWeight: 600,
         }}
@@ -468,7 +483,7 @@ const AlbumFeedCard = React.memo(function AlbumFeedCard({
         style={{
           position: 'relative',
           aspectRatio: '4 / 3',
-          background: 'rgba(0, 0, 0, 0.25)',
+          background: 'var(--surface-media-deep)',
           overflow: 'hidden',
         }}
       >
@@ -1021,7 +1036,7 @@ export function Iss3AlbumsPage({
                       aspectRatio: '3 / 4',
                       borderRadius: 12,
                       overflow: 'hidden',
-                      background: 'rgba(0, 0, 0, 0.25)',
+                      background: 'var(--surface-media-deep)',
                       border: '1px solid var(--border-hairline)',
                       cursor: 'pointer',
                     }}

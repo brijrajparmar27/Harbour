@@ -359,6 +359,7 @@ const AlbumDownloadControl = React.memo(function AlbumDownloadControl({
   if (resolving) {
     return (
       <span
+        className="status-pill-warning"
         style={{
           display: 'inline-flex',
           alignItems: 'center',
@@ -366,15 +367,12 @@ const AlbumDownloadControl = React.memo(function AlbumDownloadControl({
           height: variant === 'header' ? 34 : undefined,
           padding: variant === 'header' ? '0 12px' : '3px 8px',
           borderRadius: 999,
-          background: 'rgba(245, 158, 11, 0.16)',
-          border: '1px solid rgba(245, 158, 11, 0.4)',
-          color: '#fcd34d',
           fontSize: variant === 'header' ? 12.5 : 11,
           fontWeight: 600,
           flexShrink: 0,
         }}
       >
-        <WindowsBootSpinner size={13} dotSize={2.5} color="#fcd34d" label="Resolving album" />
+        <WindowsBootSpinner size={13} dotSize={2.5} color="currentColor" label="Resolving album" />
         <span>Resolving…</span>
       </span>
     );
@@ -384,6 +382,7 @@ const AlbumDownloadControl = React.memo(function AlbumDownloadControl({
     return (
       <span
         title="Album downloaded"
+        className="status-pill-success"
         style={{
           display: 'inline-flex',
           alignItems: 'center',
@@ -391,9 +390,6 @@ const AlbumDownloadControl = React.memo(function AlbumDownloadControl({
           height: variant === 'header' ? 34 : undefined,
           padding: variant === 'header' ? '0 12px' : '3px 8px',
           borderRadius: 999,
-          background: 'rgba(16, 185, 129, 0.16)',
-          border: '1px solid rgba(16, 185, 129, 0.4)',
-          color: '#34d399',
           fontSize: variant === 'header' ? 12.5 : 11,
           fontWeight: 600,
           flexShrink: 0,
@@ -422,6 +418,7 @@ const AlbumDownloadControl = React.memo(function AlbumDownloadControl({
           e.stopPropagation();
           onCancelDownloads(stats.active);
         }}
+        className={anyPaused ? 'status-pill-paused' : 'status-pill-info'}
         style={{
           position: 'relative',
           display: 'inline-flex',
@@ -430,11 +427,6 @@ const AlbumDownloadControl = React.memo(function AlbumDownloadControl({
           height: variant === 'header' ? 34 : undefined,
           padding: variant === 'header' ? '0 12px' : '3px 8px',
           borderRadius: 999,
-          background: anyPaused ? 'rgba(234, 179, 8, 0.14)' : 'rgba(37, 99, 235, 0.16)',
-          border: anyPaused
-            ? '1px solid rgba(234, 179, 8, 0.4)'
-            : '1px solid rgba(59, 130, 246, 0.45)',
-          color: anyPaused ? '#fde047' : '#93c5fd',
           fontSize: variant === 'header' ? 12.5 : 11,
           fontWeight: 600,
           fontVariantNumeric: 'tabular-nums',
@@ -450,7 +442,7 @@ const AlbumDownloadControl = React.memo(function AlbumDownloadControl({
               inset: 0,
               transform: `scaleX(${stats.percent / 100})`,
               transformOrigin: 'left',
-              background: anyPaused ? 'rgba(234, 179, 8, 0.22)' : 'rgba(59, 130, 246, 0.3)',
+              background: 'var(--status-fill)',
               transition: 'transform 150ms linear',
               pointerEvents: 'none',
             }}
@@ -459,7 +451,7 @@ const AlbumDownloadControl = React.memo(function AlbumDownloadControl({
         <WindowsBootSpinner
           size={variant === 'header' ? 13 : 11}
           dotSize={2.2}
-          color={anyPaused ? '#fde047' : '#93c5fd'}
+          color="currentColor"
           label="Downloading album"
         />
         <span style={{ position: 'relative', zIndex: 1 }}>{label}</span>
@@ -476,6 +468,7 @@ const AlbumDownloadControl = React.memo(function AlbumDownloadControl({
           e.stopPropagation();
           onDownloadAlbum(albumUrl);
         }}
+        className="status-pill-error"
         style={{
           display: 'inline-flex',
           alignItems: 'center',
@@ -483,9 +476,6 @@ const AlbumDownloadControl = React.memo(function AlbumDownloadControl({
           height: variant === 'header' ? 34 : undefined,
           padding: variant === 'header' ? '0 12px' : '3px 8px',
           borderRadius: 999,
-          background: 'rgba(239, 68, 68, 0.16)',
-          border: '1px solid rgba(239, 68, 68, 0.4)',
-          color: '#f87171',
           fontSize: variant === 'header' ? 12.5 : 11,
           fontWeight: 600,
           cursor: 'pointer',
@@ -581,7 +571,7 @@ const AlbumFeedCard = React.memo(function AlbumFeedCard({
           width: '100%',
           aspectRatio: '16 / 10',
           borderRadius: 14,
-          background: 'rgba(11, 11, 15, 0.14)',
+          background: 'var(--surface-media)',
           overflow: 'hidden',
           display: 'flex',
           alignItems: 'center',
@@ -1679,14 +1669,12 @@ export function EromePage({
                       <div
                         key={item.id}
                         onClick={() => setLightboxItemId(item.id)}
-                        className="media-hover-container"
+                        className="media-hover-container media-grid-tile"
                         style={{
                           position: 'relative',
                           aspectRatio: '16 / 10',
                           borderRadius: 10,
                           overflow: 'hidden',
-                          background: '#0b0d12',
-                          border: '1px solid #202534',
                           cursor: 'pointer',
                           display: 'flex',
                           alignItems: 'center',

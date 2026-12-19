@@ -165,19 +165,26 @@
   --z-toast: 99999;
 
   /* Light Mode Tokens */
-  --text-primary: #111114;
-  --text-secondary: #525763;
-  --text-muted: #7c8290;
-  --surface-card: rgba(255, 255, 255, 0.48);
-  --surface-inset: rgba(255, 255, 255, 0.58);
-  --surface-input: rgba(255, 255, 255, 0.52);
-  --surface-input-inset: rgba(255, 255, 255, 0.36);
-  --border-card: rgba(255, 255, 255, 0.55);
-  --border-hairline: rgba(17, 17, 20, 0.08);
-  --border-input: rgba(17, 17, 20, 0.1);
-  --shadow-card: 0 8px 30px rgba(0, 0, 0, 0.05);
-  --shadow-inset: 0 4px 20px rgba(0, 0, 0, 0.05);
-  --shadow-modal: 0 25px 60px -15px rgba(0, 0, 0, 0.2);
+  --text-primary: #111318;
+  --text-secondary: #434a57;
+  --text-tertiary: #5c6473;
+  --text-muted: #646c7a;
+  --surface-card: rgba(255, 255, 255, 0.92);
+  --surface-inset: rgba(236, 241, 248, 0.92);
+  --surface-input: rgba(255, 255, 255, 0.95);
+  --surface-input-inset: rgba(241, 245, 250, 0.92);
+  --surface-media: rgba(15, 23, 42, 0.06);
+  --surface-media-deep: rgba(15, 23, 42, 0.08);
+  --media-tile-label: #334155;
+  --spinner-color: #2563eb;
+  --spinner-on-primary: #ffffff;
+  --pill-info-dot: #2b45b8;
+  --border-card: rgba(15, 23, 42, 0.09);
+  --border-hairline: rgba(15, 23, 42, 0.1);
+  --border-input: rgba(15, 23, 42, 0.15);
+  --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.05), 0 8px 24px rgba(15, 23, 42, 0.06);
+  --shadow-inset: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-modal: 0 25px 60px -15px rgba(15, 23, 42, 0.22);
 
   /* Signature Accents */
   --accent-lime: #e6f76a;
@@ -187,11 +194,18 @@
 .dark {
   --text-primary: #f0f0f2;
   --text-secondary: #a1a1ad;
+  --text-tertiary: #a1a1ad;
   --text-muted: rgba(255, 255, 255, 0.42);
   --surface-card: rgba(20, 22, 32, 0.44);
   --surface-inset: rgba(24, 26, 38, 0.58);
   --surface-input: rgba(255, 255, 255, 0.06);
   --surface-input-inset: rgba(255, 255, 255, 0.04);
+  --surface-media: rgba(11, 11, 15, 0.16);
+  --surface-media-deep: rgba(0, 0, 0, 0.25);
+  --media-tile-label: #cbd5e1;
+  --spinner-color: #60a5fa;
+  --spinner-on-primary: #60a5fa;
+  --pill-info-dot: #3b5bdb;
   --border-card: rgba(255, 255, 255, 0.11);
   --border-hairline: rgba(255, 255, 255, 0.08);
   --border-input: rgba(255, 255, 255, 0.12);
@@ -252,7 +266,7 @@ select,
 
 /* App Shell Canvas (Translucent glass over macOS vibrancy) */
 .app-canvas {
-  background: rgba(242, 246, 252, 0.36);
+  background: rgba(235, 240, 247, 0.86);
   color: var(--text-primary);
   transition: background 240ms ease, color 180ms ease;
 }
@@ -276,8 +290,8 @@ select,
 .app-sidebar:hover,
 .sidebar-expanded {
   width: 280px;
-  background-color: rgba(245, 248, 255, 0.38);
-  border-right: 1px solid rgba(0, 0, 0, 0.08);
+  background-color: rgba(248, 250, 253, 0.92);
+  border-right: 1px solid rgba(15, 23, 42, 0.11);
   backdrop-filter: url(#vibrancy-safe-blur) saturate(130%);
   -webkit-backdrop-filter: url(#vibrancy-safe-blur) saturate(130%);
   box-shadow: none;
@@ -353,7 +367,7 @@ select,
 }
 
 .splash-overlay {
-  background-color: rgba(245, 248, 255, 0.38);
+  background-color: rgba(238, 242, 248, 0.94);
   color: var(--text-primary);
   backdrop-filter: url(#vibrancy-safe-blur) saturate(130%);
   -webkit-backdrop-filter: url(#vibrancy-safe-blur) saturate(130%);
@@ -366,8 +380,8 @@ select,
 
 /* Minimal yellowish tint banner for pending/CF platform status */
 .banner-warning-tint {
-  background-color: rgba(254, 243, 199, 0.65);
-  border: 1px solid rgba(217, 119, 6, 0.24);
+  background-color: rgba(254, 243, 199, 0.9);
+  border: 1px solid rgba(217, 119, 6, 0.3);
   color: var(--text-primary);
 }
 
@@ -426,8 +440,8 @@ select,
 
 .modal-surface {
   border-radius: var(--radius-modal);
-  background-color: rgba(255, 255, 255, 0.84);
-  border: 1px solid rgba(255, 255, 255, 0.65);
+  background-color: rgba(255, 255, 255, 0.95);
+  border: 1px solid rgba(15, 23, 42, 0.1);
   box-shadow: var(--shadow-modal);
   backdrop-filter: url(#vibrancy-safe-blur) saturate(130%);
   -webkit-backdrop-filter: url(#vibrancy-safe-blur) saturate(130%);
@@ -440,9 +454,9 @@ select,
 
 .popover-surface {
   border-radius: var(--radius-lg);
-  background-color: rgba(255, 255, 255, 0.8);
-  border: 1px solid rgba(255, 255, 255, 0.65);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.12);
+  background-color: rgba(255, 255, 255, 0.97);
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14);
   backdrop-filter: url(#vibrancy-safe-blur) saturate(130%);
   -webkit-backdrop-filter: url(#vibrancy-safe-blur) saturate(130%);
 }
@@ -509,12 +523,12 @@ select,
 }
 
 .btn-outline {
-  background-color: rgba(255, 255, 255, 0.52);
-  color: #111114;
-  border: 1px solid rgba(17, 17, 20, 0.1);
+  background-color: rgba(255, 255, 255, 0.92);
+  color: #111318;
+  border: 1px solid rgba(15, 23, 42, 0.14);
 }
 .btn-outline:hover:not(:disabled) {
-  background-color: rgba(255, 255, 255, 0.74);
+  background-color: #ffffff;
 }
 .dark .btn-outline {
   background-color: rgba(255, 255, 255, 0.07);
@@ -526,13 +540,13 @@ select,
 }
 
 .btn-ghost {
-  background-color: rgba(17, 17, 20, 0.06);
-  color: #525763;
+  background-color: rgba(15, 23, 42, 0.06);
+  color: #3f4654;
   border: 1px solid transparent;
 }
 .btn-ghost:hover:not(:disabled) {
-  background-color: rgba(17, 17, 20, 0.11);
-  color: #111114;
+  background-color: rgba(15, 23, 42, 0.11);
+  color: #111318;
 }
 .dark .btn-ghost {
   background-color: rgba(255, 255, 255, 0.08);
@@ -550,8 +564,8 @@ select,
   border-radius: 9999px;
   padding: 4px;
   gap: 4px;
-  background-color: rgba(255, 255, 255, 0.78);
-  border: 1px solid #ecedf0;
+  background-color: rgba(255, 255, 255, 0.9);
+  border: 1px solid rgba(15, 23, 42, 0.1);
 }
 
 .dark .tab-switcher-wrapper {
@@ -589,12 +603,12 @@ select,
 
 .tab-switcher-inactive {
   background-color: transparent;
-  color: #5f6470;
+  color: #4b5260;
 }
 
 .tab-switcher-inactive:hover {
-  color: #111114;
-  background-color: rgba(0, 0, 0, 0.04);
+  color: #111318;
+  background-color: rgba(15, 23, 42, 0.06);
 }
 
 .dark .tab-switcher-inactive {
@@ -620,8 +634,8 @@ select,
 }
 
 .pill-success {
-  background-color: #e6f6ec;
-  color: #1f8a4c;
+  background-color: #dcfce7;
+  color: #166534;
 }
 .dark .pill-success {
   background-color: rgba(31, 138, 76, 0.18);
@@ -629,8 +643,8 @@ select,
 }
 
 .pill-error {
-  background-color: #fdecec;
-  color: #e5484d;
+  background-color: #fee2e2;
+  color: #b91c1c;
 }
 .dark .pill-error {
   background-color: rgba(229, 72, 77, 0.18);
@@ -638,8 +652,8 @@ select,
 }
 
 .pill-warning {
-  background-color: #fff6ed;
-  color: #d97706;
+  background-color: #fef3c7;
+  color: #b45309;
 }
 .dark .pill-warning {
   background-color: rgba(217, 119, 6, 0.18);
@@ -647,8 +661,8 @@ select,
 }
 
 .pill-info {
-  background-color: #e3eafb;
-  color: #3b5bdb;
+  background-color: #e0e7ff;
+  color: #2b45b8;
 }
 .dark .pill-info {
   background-color: rgba(59, 91, 219, 0.2);
@@ -656,8 +670,8 @@ select,
 }
 
 .pill-light {
-  background-color: rgba(17, 17, 20, 0.06);
-  color: #525763;
+  background-color: rgba(15, 23, 42, 0.07);
+  color: #3f4654;
 }
 .dark .pill-light {
   background-color: rgba(255, 255, 255, 0.08);
@@ -690,8 +704,8 @@ select,
 }
 
 .input-theme:focus {
-  border-color: rgba(11, 11, 15, 0.35);
-  box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.05);
+  border-color: rgba(15, 23, 42, 0.36);
+  box-shadow: 0 0 0 3px rgba(15, 23, 42, 0.07);
 }
 
 .dark .input-theme:focus {
@@ -710,12 +724,12 @@ select,
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(11, 11, 15, 0.15);
+  background: rgba(15, 23, 42, 0.18);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(11, 11, 15, 0.28);
+  background: rgba(15, 23, 42, 0.32);
 }
 
 .dark ::-webkit-scrollbar-thumb {
@@ -728,14 +742,14 @@ select,
 
 /* Select & Switch helpers */
 .select-option-hover:hover {
-  background-color: #f4f4f6 !important;
+  background-color: rgba(15, 23, 42, 0.06) !important;
 }
 .dark .select-option-hover:hover {
   background-color: rgba(255, 255, 255, 0.08) !important;
 }
 
 .switch-track-off {
-  --switch-off-bg: #e5e7eb;
+  --switch-off-bg: #cbd5e1;
 }
 .dark .switch-track-off {
   --switch-off-bg: rgba(255, 255, 255, 0.12);
@@ -748,4 +762,75 @@ select,
 .dark .switch-track-on {
   --switch-on-bg: #ffffff;
   --switch-thumb-on: #0b0b0f;
+}
+
+/* Media grid tiles & status action pills */
+.media-grid-tile {
+  background-color: #e6ebf4;
+  border: 1px solid rgba(15, 23, 42, 0.1);
+}
+.dark .media-grid-tile {
+  background-color: #0b0d12;
+  border: 1px solid #202534;
+}
+
+.status-pill-info {
+  background: #e0e7ff;
+  border: 1px solid rgba(43, 69, 184, 0.28);
+  color: #2b45b8;
+  --status-fill: rgba(43, 69, 184, 0.16);
+}
+.dark .status-pill-info {
+  background: rgba(37, 99, 235, 0.16);
+  border: 1px solid rgba(59, 130, 246, 0.45);
+  color: #93c5fd;
+  --status-fill: rgba(59, 130, 246, 0.3);
+}
+
+.status-pill-success {
+  background: #dcfce7;
+  border: 1px solid rgba(22, 101, 52, 0.24);
+  color: #166534;
+}
+.dark .status-pill-success {
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(16, 185, 129, 0.4);
+  color: #34d399;
+}
+
+.status-pill-warning {
+  background: #fef3c7;
+  border: 1px solid rgba(180, 83, 9, 0.26);
+  color: #b45309;
+  --status-fill: rgba(180, 83, 9, 0.16);
+}
+.dark .status-pill-warning {
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  color: #fcd34d;
+  --status-fill: rgba(234, 179, 8, 0.22);
+}
+
+.status-pill-paused {
+  background: #fef3c7;
+  border: 1px solid rgba(180, 83, 9, 0.28);
+  color: #a16207;
+  --status-fill: rgba(180, 83, 9, 0.16);
+}
+.dark .status-pill-paused {
+  background: rgba(234, 179, 8, 0.14);
+  border: 1px solid rgba(234, 179, 8, 0.4);
+  color: #fde047;
+  --status-fill: rgba(234, 179, 8, 0.22);
+}
+
+.status-pill-error {
+  background: #fee2e2;
+  border: 1px solid rgba(185, 28, 28, 0.26);
+  color: #b91c1c;
+}
+.dark .status-pill-error {
+  background: rgba(239, 68, 68, 0.16);
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  color: #f87171;
 }

@@ -227,7 +227,7 @@ export const VideoCard = React.memo(function VideoCard({
           width: '100%',
           aspectRatio: '16 / 9',
           borderRadius: 14,
-          background: 'rgba(11, 11, 15, 0.14)',
+          background: 'var(--surface-media)',
           overflow: 'hidden',
         }}
       >

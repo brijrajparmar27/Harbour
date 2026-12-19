@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, protocol, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, protocol, shell } from 'electron';
 import fs from 'fs';
 import path from 'path';
 import type {
@@ -209,6 +209,13 @@ function registerIpcHandlers(): void {
     mainWindow?.close();
   });
   ipcMain.handle('window:isMaximized', () => Boolean(mainWindow?.isMaximized()));
+  ipcMain.handle('window:setTheme', (_event, theme: 'light' | 'dark') => {
+    const isLight = theme === 'light';
+    nativeTheme.themeSource = isLight ? 'light' : 'system';
+    if (mainWindow && !mainWindow.isDestroyed() && process.platform !== 'darwin') {
+      mainWindow.setBackgroundColor(isLight ? '#eef2f7' : '#02030f');
+    }
+  });
 
   ipcMain.handle('app:getInitialState', (): InitialStatePayload => {
     return {

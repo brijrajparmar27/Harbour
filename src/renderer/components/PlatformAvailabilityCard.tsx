@@ -369,7 +369,7 @@ export function TabCloudflareBanner({
       >
         {batchProgress ? (
           <>
-            <WindowsBootSpinner size={12} dotSize={1.8} />
+            <WindowsBootSpinner size={12} dotSize={1.8} color="var(--spinner-on-primary, #60a5fa)" />
             <span>
               Verifying {batchProgress.index}/{batchProgress.total}
             </span>

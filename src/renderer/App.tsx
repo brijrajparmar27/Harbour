@@ -111,6 +111,7 @@ export function App(): React.ReactElement {
       root.classList.remove('dark');
     }
     localStorage.setItem('harbour-theme', theme);
+    void window.api.setWindowTheme(theme);
   }, [theme]);
 
   const [tabStates, setTabStates] = useState<Record<VideoCategoryTab, CategoryTabState>>({

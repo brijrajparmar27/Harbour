@@ -110,7 +110,7 @@ export function TitleBar({
                 width: 6,
                 height: 6,
                 borderRadius: 9999,
-                backgroundColor: '#3b5bdb',
+                backgroundColor: 'var(--pill-info-dot, #3b5bdb)',
               }}
             />
             <span>{activeDownloadsCount} active</span>
