@@ -18,6 +18,7 @@ const SITE_CATEGORY_GROUPS: Array<{ key: SiteCategory; label: string }> = [
   { key: 'hentai', label: 'Hentai' },
   { key: 'classic', label: 'Classic' },
   { key: 'desi', label: 'Desi' },
+  { key: 'extreme', label: 'Extreme' },
   { key: 'albums', label: 'Albums' },
 ];
 

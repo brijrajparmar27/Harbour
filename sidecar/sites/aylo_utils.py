@@ -3,13 +3,13 @@ import re
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urljoin, urlsplit
 
-from http_pools import DEFAULT_USER_AGENT, host_limiter, interactive_pool
-from sites.crawler_utils import select_mp4_source
-from sites.manifest import site_key_from_url
+from http_pools import DEFAULT_USER_AGENT, host_limiter, interactive_pool, runtime_config
+from sites.crawler_utils import _host_matches_mirrors, select_mp4_source, swap_host
+from sites.manifest import MIRRORS, site_key_from_host, site_key_from_url
 
 FetchJsonFn = Callable[[str, Dict[str, str]], Awaitable[Any]]
 
-_MEDIA_DEF_KEY_RE = re.compile(r'(?:\\?"|)?mediaDefinition(?:\\?"|)?\s*[:=]\s*\[')
+_MEDIA_DEF_KEY_RE = re.compile(r'(?:\\?"|)?mediaDefinitions?(?:\\?"|)?\s*[:=]\s*\[')
 
 
 def _extract_balanced_json_array(text: str, start_bracket_idx: int) -> Optional[str]:
@@ -53,7 +53,7 @@ def _parse_json_array_candidate(raw_slice: str) -> Optional[List[Dict[str, Any]]
 
 
 def extract_media_definitions(html_text: str) -> List[Dict[str, Any]]:
-    """Extract mediaDefinition JSON entries from an Aylo (RedTube/YouPorn) watch page."""
+    """Extract mediaDefinition(s) JSON entries from an Aylo (RedTube/YouPorn/Pornhub) watch page."""
     if not html_text:
         return []
     results: List[Dict[str, Any]] = []
@@ -71,7 +71,11 @@ def extract_media_definitions(html_text: str) -> List[Dict[str, Any]]:
 
 
 def parse_quality_height(quality: Any) -> int:
-    """Parse a quality field (e.g. '1080', '720p', 480, '4k') into integer pixel height."""
+    """Parse a quality field (e.g. '1080', '720p', 480, '4k', ['720', '1080']) into integer pixel height."""
+    if isinstance(quality, bool):
+        return 0
+    if isinstance(quality, (list, tuple)):
+        return max((parse_quality_height(q) for q in quality), default=0)
     if isinstance(quality, (int, float)):
         return int(quality)
     raw = str(quality or "").strip().lower()
@@ -93,7 +97,12 @@ def _is_secondary_endpoint(item: Dict[str, Any], resolved_url: str) -> bool:
     path_lower = urlsplit(resolved_url).path.lower()
     if any(path_lower.endswith(ext) for ext in (".m3u8", ".mp4", ".webm")):
         return False
-    return "/media/" in path_lower or "media_definition" in path_lower or path_lower.endswith(".json")
+    return (
+        "/video/get_media" in path_lower
+        or "/media/" in path_lower
+        or "media_definition" in path_lower
+        or path_lower.endswith(".json")
+    )
 
 
 def normalize_media_items(
@@ -118,14 +127,25 @@ def normalize_media_items(
 
         fmt = str(item.get("format") or "").strip().lower()
         path_lower = urlsplit(full_url).path.lower()
+        if bool(item.get("remote")) or "/video/get_media" in path_lower:
+            continue
         if not fmt:
             if ".m3u8" in path_lower:
                 fmt = "hls"
             elif ".mp4" in path_lower:
                 fmt = "mp4"
 
-        height = parse_quality_height(item.get("quality"))
-        label = str(item.get("quality") or (f"{height}p" if height else "")).strip()
+        raw_quality = item.get("quality")
+        height = parse_quality_height(raw_quality)
+        if not height and item.get("height") is not None:
+            height = parse_quality_height(item.get("height"))
+        if isinstance(raw_quality, (list, tuple)):
+            joined = ", ".join(str(q).strip() for q in raw_quality if str(q).strip())
+            label = joined or (f"{height}p" if height else "")
+        else:
+            label = str(
+                raw_quality if raw_quality not in (None, "") else (f"{height}p" if height else "")
+            ).strip()
         entry = {
             "url": full_url,
             "height": height,
@@ -146,10 +166,48 @@ def normalize_media_items(
     return hls_sources, mp4_sources
 
 
-async def _default_fetch_json(url: str, headers: Dict[str, str]) -> Any:
+def _rewrite_mirror_url(target_url: str, page_url: str, mirror_host: Optional[str]) -> str:
+    """Rewrite secondary endpoint host to `mirror_host` when both belong to the same site."""
+    target_mirror = (mirror_host or "").strip()
+    if not target_mirror:
+        return target_url
+    sec_host = (urlsplit(target_url).netloc or "").strip().lower().split(":", 1)[0]
+    mirror_l = target_mirror.lower().split(":", 1)[0]
+    if not sec_host or sec_host == mirror_l:
+        return target_url
+    page_key = site_key_from_url(page_url) or site_key_from_host(mirror_l)
+    if not page_key:
+        return target_url
+    sec_key = site_key_from_url(target_url)
+    mirrors = MIRRORS.get(page_key) or []
+    if sec_key == page_key or _host_matches_mirrors(sec_host, mirrors):
+        return swap_host(target_url, target_mirror)
+    return target_url
+
+
+async def _default_fetch_json(
+    url: str,
+    headers: Dict[str, str],
+    cookies: Optional[Dict[str, str]] = None,
+) -> Any:
     site_key = site_key_from_url(url)
+    host = urlsplit(url).netloc.lower().split(":", 1)[0]
+    eff_headers = dict(headers)
+    eff_cookies: Dict[str, str] = {}
+    ov = runtime_config.get_cf_override(site_key, host) if site_key else None
+    if ov:
+        if ov.get("user_agent") and eff_headers.get("User-Agent") in (None, "", DEFAULT_USER_AGENT):
+            eff_headers["User-Agent"] = ov["user_agent"]
+        eff_cookies.update(ov.get("cookies") or {})
+    if cookies:
+        eff_cookies.update({str(k): str(v) for k, v in cookies.items() if k and v is not None})
     async with host_limiter.acquire(url, site_key=site_key):
-        resp = await interactive_pool.get(url, headers=headers, timeout=15.0)
+        resp = await interactive_pool.get(
+            url,
+            headers=eff_headers,
+            cookies=eff_cookies or None,
+            timeout=15.0,
+        )
     status = getattr(resp, "status_code", 0)
     if status >= 400:
         raise RuntimeError(f"HTTP {status} fetching Aylo media JSON {url}")
@@ -181,8 +239,10 @@ async def resolve_aylo_media(
     resolution_pref: str = "best",
     headers: Optional[Dict[str, str]] = None,
     fetch_json_fn: Optional[FetchJsonFn] = None,
+    mirror_host: Optional[str] = None,
+    cookies: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
-    """Parse watch-page mediaDefinition blocks, follow secondary JSON URLs, and select stream."""
+    """Parse watch-page mediaDefinition(s) blocks, follow secondary JSON URLs, and select stream."""
     raw_defs = extract_media_definitions(html_text)
     if not raw_defs:
         raise ValueError(f"No mediaDefinition block found on {page_url}")
@@ -195,7 +255,6 @@ async def resolve_aylo_media(
     if headers:
         req_headers.update(headers)
 
-    fetcher = fetch_json_fn or _default_fetch_json
     expanded_items: List[Dict[str, Any]] = []
 
     for item in raw_defs:
@@ -204,21 +263,28 @@ async def resolve_aylo_media(
             continue
         full_url = urljoin(page_url, raw_url)
         if _is_secondary_endpoint(item, full_url):
+            fetch_url = _rewrite_mirror_url(full_url, page_url, mirror_host)
             try:
-                payload = await fetcher(full_url, req_headers)
+                if fetch_json_fn is not None:
+                    payload = await fetch_json_fn(fetch_url, req_headers)
+                else:
+                    payload = await _default_fetch_json(fetch_url, req_headers, cookies=cookies)
                 if isinstance(payload, list):
                     expanded_items.extend(x for x in payload if isinstance(x, dict))
-                    continue
-                if isinstance(payload, dict):
-                    nested = payload.get("mediaDefinition") or payload.get("sources") or payload.get("items")
+                elif isinstance(payload, dict):
+                    nested = (
+                        payload.get("mediaDefinition")
+                        or payload.get("mediaDefinitions")
+                        or payload.get("sources")
+                        or payload.get("items")
+                    )
                     if isinstance(nested, list):
                         expanded_items.extend(x for x in nested if isinstance(x, dict))
-                        continue
-                    if payload.get("videoUrl") or payload.get("url"):
+                    elif payload.get("videoUrl") or payload.get("url"):
                         expanded_items.append(payload)
-                        continue
             except Exception:
                 pass
+            continue
         expanded_items.append(item)
 
     hls_sources, mp4_sources = normalize_media_items(expanded_items, base_url=page_url)

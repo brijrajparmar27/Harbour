@@ -27,7 +27,7 @@ import {
 import { Select } from './ui/Select';
 import { VideoGrid } from './VideoGrid';
 
-export type VideoCategoryTab = 'jav' | 'hentai' | 'classic' | 'desi';
+export type VideoCategoryTab = 'jav' | 'hentai' | 'classic' | 'desi' | 'extreme';
 
 export interface CategoryTabState {
   site: string;

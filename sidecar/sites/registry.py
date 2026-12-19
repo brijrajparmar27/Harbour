@@ -7,25 +7,34 @@ from sites import (
     desitales2,
     eporner,
     erome,
+    forcedcinema,
     fsiblog,
     hanime1,
     hanimetv,
+    heavyr,
     hentaimama,
     indiansexstories3,
     indiansexstories3_albums,
     jabletv,
     javbangers,
+    leakvids,
     masahub,
     missav,
     mydesi2,
     pigav,
+    pornhub,
     redtube,
     spankbang,
     supjav,
     tnaflix,
+    xhamster,
     youporn,
 )
-from sites.crawler_utils import CfChallengeRequiredError, MirrorsBlockedError
+from sites.crawler_utils import (
+    CfChallengeRequiredError,
+    MirrorsBlockedError,
+    fetch_overrides_context,
+)
 from sites.manifest import canonical_site_key, get_manifest, list_site_info
 
 ADAPTERS: Dict[str, Any] = {
@@ -42,11 +51,16 @@ ADAPTERS: Dict[str, Any] = {
     "youporn": youporn,
     "eporner": eporner,
     "spankbang": spankbang,
+    "pornhub": pornhub,
+    "xhamster": xhamster,
     "indiansexstories3": indiansexstories3,
     "desitales2": desitales2,
     "masahub": masahub,
     "fsiblog": fsiblog,
     "mydesi2": mydesi2,
+    "leakvids": leakvids,
+    "heavyr": heavyr,
+    "forcedcinema": forcedcinema,
 }
 
 SITE_META: List[Dict[str, Any]] = list_site_info()
@@ -131,12 +145,13 @@ async def probe_site(site: str, timeout: float = 7.0) -> Dict[str, Any]:
 
     t0 = time.monotonic()
     try:
-        if is_album:
-            items = await asyncio.wait_for(_probe_album_items(site_key), timeout=timeout)
-            result = None
-        else:
-            result = await asyncio.wait_for(browse_site(site_key, "", 1), timeout=timeout)
-            items = result.get("items") or []
+        with fetch_overrides_context(timeout=3.0, max_retries_per_host=1):
+            if is_album:
+                items = await asyncio.wait_for(_probe_album_items(site_key), timeout=timeout)
+                result = None
+            else:
+                result = await asyncio.wait_for(browse_site(site_key, "", 1), timeout=timeout)
+                items = result.get("items") or []
         latency_ms = int((time.monotonic() - t0) * 1000)
         if items:
             payload: Dict[str, Any] = {

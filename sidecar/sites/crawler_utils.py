@@ -1,8 +1,10 @@
 import asyncio
+import contextvars
 import html
 import os
 import re
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from contextlib import contextmanager
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
 from http_pools import DEFAULT_USER_AGENT, host_limiter, interactive_pool, runtime_config
@@ -10,6 +12,29 @@ from sites.manifest import MIRRORS, site_key_from_url
 
 _active_hosts: Dict[str, str] = {}
 _CODE_RE = re.compile(r"([a-zA-Z]{2,6}[ _\-]?\d{3,6})")
+_XHAMSTER_NUMBERED_HOST_RE = re.compile(r"^(?:[a-z0-9-]+\.)?xhamster\d+\.(?:com|desi)$")
+_fetch_overrides: contextvars.ContextVar[Optional[Dict[str, Any]]] = contextvars.ContextVar(
+    "_fetch_overrides", default=None
+)
+
+
+@contextmanager
+def fetch_overrides_context(
+    *,
+    timeout: Optional[float] = None,
+    max_retries_per_host: Optional[int] = None,
+) -> Iterator[None]:
+    """Temporarily override `fetch_with_mirrors` timeout/retry budget for the current async context."""
+    current = dict(_fetch_overrides.get() or {})
+    if timeout is not None:
+        current["timeout"] = float(timeout)
+    if max_retries_per_host is not None:
+        current["max_retries_per_host"] = max(1, int(max_retries_per_host))
+    token = _fetch_overrides.set(current)
+    try:
+        yield
+    finally:
+        _fetch_overrides.reset(token)
 
 
 class MirrorsBlockedError(Exception):
@@ -38,6 +63,41 @@ def swap_host(url: str, host: str) -> str:
     return urlunsplit((p.scheme or "https", host, p.path, p.query, p.fragment))
 
 
+def _host_matches_mirrors(host: str, mirrors: List[str]) -> bool:
+    """Return True when `host` equals or is a strict subdomain of an allowed mirror."""
+    h = (host or "").strip().lower().split(":", 1)[0]
+    if not h:
+        return True
+    for m in mirrors:
+        ml = (m or "").strip().lower().split(":", 1)[0]
+        if ml and (h == ml or h.endswith("." + ml)):
+            return True
+    return False
+
+
+def normalize_url_host(url: str, site_key: str = "") -> str:
+    """Map mobile/regional subdomains (e.g. `m.pornhub.com`, `m.xhamster.com`) to `mirrors[0]`."""
+    raw = str(url or "").strip()
+    if not raw:
+        return raw
+    parsed = urlsplit(raw)
+    host = (parsed.netloc or "").strip().lower().split(":", 1)[0]
+    if not host:
+        return raw
+    key = (site_key or site_key_from_url(raw)).strip().lower()
+    mirrors = MIRRORS.get(key) or []
+    if not mirrors:
+        return raw
+    mirror_set = {m.strip().lower() for m in mirrors if m}
+    if host in mirror_set:
+        return raw
+    if _host_matches_mirrors(host, mirrors) or (
+        key == "xhamster" and bool(_XHAMSTER_NUMBERED_HOST_RE.match(host))
+    ):
+        return swap_host(raw, mirrors[0])
+    return raw
+
+
 def is_cf_interstitial(resp: Any) -> bool:
     status = getattr(resp, "status_code", 0)
     if status in (403, 429, 503):
@@ -59,7 +119,8 @@ async def fetch_with_mirrors(
     site_key: str,
     validate: Callable[[Any], Any],
     *,
-    timeout: float = 10.0,
+    timeout: Optional[float] = None,
+    max_retries_per_host: Optional[int] = None,
     headers_factory: Optional[Callable[[str], Dict[str, str]]] = None,
     cookies_factory: Optional[Callable[[str], Dict[str, str]]] = None,
     http_version: Optional[Any] = None,
@@ -67,18 +128,40 @@ async def fetch_with_mirrors(
     """Async mirror-rotating GET using InteractivePool.
 
     Returns (resp, host, reason):
-      'ok'      -> validated response
+      'ok'      -> validated response (including validated non-200 pages such as 404 empty search)
       'empty'   -> at least one non-CF page returned but validate() returned False
       'blocked' -> every mirror was CF-interstitial or transport failure
     """
+    ctx = _fetch_overrides.get() or {}
+    ctx_timeout = ctx.get("timeout")
+    if timeout is None:
+        effective_timeout = float(ctx_timeout) if ctx_timeout is not None else 10.0
+    elif ctx_timeout is not None:
+        effective_timeout = min(float(timeout), float(ctx_timeout))
+    else:
+        effective_timeout = float(timeout)
+
+    ctx_retries = ctx.get("max_retries_per_host")
+    if max_retries_per_host is not None:
+        retries = max(1, int(max_retries_per_host))
+    elif ctx_retries is not None:
+        retries = max(1, int(ctx_retries))
+    else:
+        retries = 2
+
     mirrors = MIRRORS.get(site_key) or [urlsplit(url).netloc]
-    orig = urlsplit(url).netloc
+    orig = urlsplit(url).netloc.lower().split(":", 1)[0]
     active = _active_hosts.get(site_key)
     ov_default = runtime_config.get_cf_override(site_key, orig)
     persisted_host = ov_default.get("active_host") if ov_default else ""
 
+    if orig in mirrors and (active or persisted_host):
+        raw_candidates = [active, persisted_host, orig, *mirrors]
+    else:
+        raw_candidates = [orig, active, persisted_host, *mirrors]
+
     order: List[str] = []
-    for h in [orig, active, persisted_host, *mirrors]:
+    for h in raw_candidates:
         if h and h in mirrors and h not in order:
             order.append(h)
     if not order:
@@ -108,13 +191,13 @@ async def fetch_with_mirrors(
         resp = None
         for hdrs, cookies in trials:
             r = None
-            for _attempt in range(2):
+            for _attempt in range(retries):
                 try:
                     async with host_limiter.acquire(target, site_key=site_key):
                         get_kwargs: Dict[str, Any] = {
                             "headers": hdrs or None,
                             "cookies": cookies,
-                            "timeout": timeout,
+                            "timeout": effective_timeout,
                         }
                         if http_version is not None:
                             get_kwargs["http_version"] = http_version
@@ -148,7 +231,7 @@ async def fetch_with_mirrors(
             final_host = urlsplit(str(resp.url)).netloc
         except Exception:
             final_host = host
-        if final_host and final_host not in mirrors:
+        if final_host and not _host_matches_mirrors(final_host, mirrors):
             continue
 
         saw_real = True

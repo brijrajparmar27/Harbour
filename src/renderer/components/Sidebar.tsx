@@ -3,6 +3,7 @@ import {
   Compass,
   Download,
   Film,
+  Flame,
   Home,
   Images,
   Settings,
@@ -17,6 +18,7 @@ export type NavTab =
   | 'albums'
   | 'desi'
   | 'classic'
+  | 'extreme'
   | 'downloads'
   | 'settings';
 
@@ -30,6 +32,7 @@ const NAV_SECTIONS: Array<
     { id: 'albums', label: 'Albums', icon: Images },
     { id: 'desi', label: 'Desi', icon: Tv },
     { id: 'classic', label: 'Classic', icon: Film },
+    { id: 'extreme', label: 'Extreme', icon: Flame },
   ],
   [
     { id: 'downloads', label: 'Downloads', icon: Download },

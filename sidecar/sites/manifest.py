@@ -3,7 +3,7 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 from urllib.parse import urlsplit
 
 SiteKind = Literal["video", "album"]
-SiteCategory = Literal["jav", "hentai", "classic", "albums", "desi"]
+SiteCategory = Literal["jav", "hentai", "classic", "albums", "desi", "extreme"]
 
 
 @dataclass(frozen=True)
@@ -222,6 +222,34 @@ SITE_MANIFESTS: Tuple[SiteManifest, ...] = (
         request_delay_ms=500,
     ),
     SiteManifest(
+        key="pornhub",
+        name="Pornhub",
+        kind="video",
+        category="classic",
+        default_url="https://www.pornhub.com/video",
+        mirrors=["www.pornhub.com", "www.pornhub.org", "pornhub.com", "pornhub.org"],
+        host_patterns=["pornhub.com", "pornhub.org", "pornhub"],
+        default_referer="https://www.pornhub.com/",
+        supports_cf=False,
+        max_concurrent_jobs=3,
+        max_concurrent_requests=12,
+        request_delay_ms=0,
+    ),
+    SiteManifest(
+        key="xhamster",
+        name="xHamster",
+        kind="video",
+        category="classic",
+        default_url="https://xhamster.com/",
+        mirrors=["xhamster.com", "xhamster.desi", "xhamster19.com", "www.xhamster.com"],
+        host_patterns=["xhamster"],
+        default_referer="https://xhamster.com/",
+        supports_cf=True,
+        max_concurrent_jobs=2,
+        max_concurrent_requests=6,
+        request_delay_ms=250,
+    ),
+    SiteManifest(
         key="indiansexstories3",
         name="IndianSexStories3",
         kind="video",
@@ -290,6 +318,49 @@ SITE_MANIFESTS: Tuple[SiteManifest, ...] = (
         max_concurrent_jobs=2,
         max_concurrent_requests=2,
         request_delay_ms=250,
+    ),
+    SiteManifest(
+        key="leakvids",
+        name="LeakVids",
+        kind="video",
+        category="desi",
+        default_url="https://leakvids.me/",
+        mirrors=["leakvids.me", "www.leakvids.me"],
+        host_patterns=["leakvids.me", "leakvids"],
+        default_referer="https://leakvids.me/",
+        supports_cf=True,
+        max_concurrent_jobs=3,
+        max_concurrent_requests=6,
+        request_delay_ms=200,
+    ),
+    SiteManifest(
+        key="heavyr",
+        name="Heavy-R",
+        kind="video",
+        category="extreme",
+        default_url="https://www.heavy-r.com/videos/",
+        mirrors=["www.heavy-r.com", "heavy-r.com"],
+        host_patterns=["heavy-r.com", "heavy-r"],
+        default_referer="https://www.heavy-r.com/",
+        supports_cf=True,
+        max_concurrent_jobs=2,
+        max_concurrent_requests=6,
+        request_delay_ms=200,
+        aliases=["heavy-r"],
+    ),
+    SiteManifest(
+        key="forcedcinema",
+        name="ForcedCinema",
+        kind="video",
+        category="extreme",
+        default_url="https://forcedcinema.net/",
+        mirrors=["forcedcinema.net", "www.forcedcinema.net"],
+        host_patterns=["forcedcinema.net", "forcedcinema"],
+        default_referer="https://forcedcinema.net/",
+        supports_cf=True,
+        max_concurrent_jobs=2,
+        max_concurrent_requests=6,
+        request_delay_ms=200,
     ),
     SiteManifest(
         key="erome",

@@ -89,6 +89,7 @@ const VIDEO_CATEGORY_LABELS: Record<VideoCategoryTab, string> = {
   hentai: 'Hentai',
   classic: 'Classic',
   desi: 'Desi',
+  extreme: 'Extreme',
 };
 
 export function App(): React.ReactElement {
@@ -119,6 +120,7 @@ export function App(): React.ReactElement {
     hentai: createDefaultCategoryTabState(),
     classic: createDefaultCategoryTabState(),
     desi: createDefaultCategoryTabState(),
+    extreme: createDefaultCategoryTabState(),
   });
   const [albumTabState, setAlbumTabState] = useState<AlbumTabState>(() =>
     createDefaultAlbumTabState()
@@ -585,7 +587,7 @@ export function App(): React.ReactElement {
   const handleSidebarNav = useCallback((id: NavTab) => {
     setPreviewVideo(null);
     if (tabRef.current === id) {
-      if (id === 'jav' || id === 'hentai' || id === 'classic' || id === 'desi') {
+      if (id === 'jav' || id === 'hentai' || id === 'classic' || id === 'desi' || id === 'extreme') {
         setTabStates((prev) => ({
           ...prev,
           [id]: {
@@ -625,6 +627,7 @@ export function App(): React.ReactElement {
     albums: { title: 'Albums', subtitle: 'Galleries & creator media collections' },
     desi: { title: 'Desi', subtitle: 'Regional platforms' },
     classic: { title: 'Classic', subtitle: 'General video platforms' },
+    extreme: { title: 'Extreme', subtitle: 'Extreme & fetish platforms' },
     downloads: { title: 'Downloads', subtitle: 'Queue & transfers' },
     settings: { title: 'Settings', subtitle: 'Engine, sources & preferences' },
   };
@@ -715,7 +718,7 @@ export function App(): React.ReactElement {
             />
           )}
 
-          {(tab === 'jav' || tab === 'hentai' || tab === 'classic' || tab === 'desi') && (
+          {(tab === 'jav' || tab === 'hentai' || tab === 'classic' || tab === 'desi' || tab === 'extreme') && (
             <div
               style={{
                 display: previewVideo ? 'none' : 'flex',

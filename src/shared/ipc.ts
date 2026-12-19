@@ -28,7 +28,7 @@ export interface VideoCard {
 }
 
 export type SiteKind = 'video' | 'album';
-export type SiteCategory = 'jav' | 'hentai' | 'classic' | 'albums' | 'desi';
+export type SiteCategory = 'jav' | 'hentai' | 'classic' | 'albums' | 'desi' | 'extreme';
 
 export interface SiteInfo {
   key: string;

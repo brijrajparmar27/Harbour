@@ -1,4 +1,5 @@
 import asyncio
+import html
 import re
 from typing import Any, Dict, List
 from urllib.parse import urlsplit
@@ -9,6 +10,8 @@ from cpu_pool import run_cpu
 from sites.crawler_utils import (
     extract_video_code,
     fetch_with_mirrors,
+    is_cf_interstitial,
+    normalize_url_host,
     site_key_from_url,
 )
 
@@ -180,14 +183,47 @@ def _parse_supjav_meta(text: str) -> Dict[str, Any]:
     return meta
 
 
-def _parse_generic_meta(text: str) -> Dict[str, Any]:
+def _clean_generic_title(title: str, site_key: str = "") -> str:
+    cleaned = " ".join(html.unescape(str(title or "")).replace("\xa0", " ").split())
+    if not cleaned:
+        return ""
+    if site_key in ("", "forcedcinema"):
+        cleaned = re.sub(r"\s+-\s+ForcedCinema\s*$", "", cleaned, flags=re.IGNORECASE).strip()
+    if site_key in ("", "xhamster"):
+        cleaned = re.sub(r"\s+\|\s+xHamster\s*$", "", cleaned, flags=re.IGNORECASE).strip()
+    return cleaned
+
+
+def _parse_generic_meta(text: str, site_key: str = "") -> Dict[str, Any]:
     meta: Dict[str, Any] = {}
+    raw_title = ""
+    raw_thumb = ""
+
     m = _OG_TITLE_RE.search(text)
     if m:
-        meta["title"] = m.group(1)
+        raw_title = m.group(1)
     m = _OG_IMAGE_RE.search(text)
     if m:
-        meta["thumbnail"] = m.group(1)
+        raw_thumb = m.group(1)
+
+    if not raw_title or not raw_thumb:
+        soup = BeautifulSoup(text, "lxml")
+        if not raw_title:
+            og_t = soup.select_one('meta[property="og:title"][content]')
+            if og_t:
+                raw_title = str(og_t.get("content") or "")
+            elif soup.title:
+                raw_title = soup.title.get_text(" ", strip=True)
+        if not raw_thumb:
+            og_i = soup.select_one('meta[property="og:image"][content]')
+            if og_i:
+                raw_thumb = str(og_i.get("content") or "").strip()
+
+    cleaned_title = _clean_generic_title(raw_title, site_key=site_key)
+    if cleaned_title:
+        meta["title"] = cleaned_title
+    if raw_thumb:
+        meta["thumbnail"] = html.unescape(raw_thumb).strip()
     meta["code"] = extract_video_code(meta.get("title", ""))
     return meta
 
@@ -203,13 +239,28 @@ async def fetch_metadata(url: str) -> Dict[str, Any]:
     if not site_key:
         return {}
 
+    fetch_url = normalize_url_host(url, site_key)
+    cookies_factory = (lambda _h: {"accessAgeDisclaimerPH": "1"}) if site_key == "pornhub" else None
+
+    def _validate(r: Any) -> bool:
+        if getattr(r, "status_code", 0) != 200 or len(getattr(r, "content", b"")) <= 1000:
+            return False
+        if is_cf_interstitial(r):
+            return False
+        if site_key == "pornhub":
+            low = (getattr(r, "text", "") or "").lower()
+            if 'id="age-verification' in low or "id='age-verification" in low:
+                return False
+        return True
+
     try:
         resp, _host, reason = await fetch_with_mirrors(
-            url,
+            fetch_url,
             site_key,
-            lambda r: getattr(r, "status_code", 0) == 200 and len(getattr(r, "content", b"")) > 1000,
+            _validate,
             timeout=15.0,
             headers_factory=lambda h: {"Referer": f"https://{h}/"},
+            cookies_factory=cookies_factory,
         )
         if reason != "ok" or resp is None:
             return {}
@@ -221,7 +272,7 @@ async def fetch_metadata(url: str) -> Dict[str, Any]:
         elif site_key == "supjav":
             meta = await run_cpu(_parse_supjav_meta, text)
         else:
-            meta = await run_cpu(_parse_generic_meta, text)
+            meta = await run_cpu(_parse_generic_meta, text, site_key)
         meta["url"] = url
         meta["site_key"] = site_key
         async with _cache_lock:
