@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import {
   DEFAULT_DISABLED_CATEGORIES,
   type AppSettings,
@@ -289,6 +290,102 @@ export function upsertSiteSession(session: SiteSession): void {
     session.cookies_json,
     session.updated_at
   );
+}
+
+/** Clear IP-bound cf_clearance cookies in site_sessions for the given canonical site keys. */
+export function clearSiteCfClearance(siteKeys: string[]): void {
+  if (!siteKeys.length) return;
+  const db = getDatabase();
+  const selectStmt = db.prepare(
+    `SELECT site_key, cookies_json FROM site_sessions WHERE site_key = ?`
+  );
+  const updateStmt = db.prepare(
+    `UPDATE site_sessions
+     SET cf_clearance = '', cookies_json = ?, updated_at = ?
+     WHERE site_key = ?`
+  );
+  const now = Date.now();
+  const tx = db.transaction((keys: string[]) => {
+    for (const rawKey of keys) {
+      const siteKey = rawKey.trim().toLowerCase();
+      if (!siteKey) continue;
+      const row = selectStmt.get(siteKey) as
+        | { site_key: string; cookies_json: string }
+        | undefined;
+      if (!row) continue;
+      let nextCookiesJson = '{}';
+      try {
+        const parsed = JSON.parse(row.cookies_json || '{}') as Record<string, unknown>;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          delete parsed.cf_clearance;
+          nextCookiesJson = JSON.stringify(parsed);
+        }
+      } catch {
+        nextCookiesJson = '{}';
+      }
+      updateStmt.run(nextCookiesJson, now, siteKey);
+    }
+  });
+  tx(siteKeys);
+}
+
+/** Return the persistent device UDID for anonymous VeePN auth, creating it once if missing. */
+export function getOrCreateVpnUdid(): string {
+  const db = getDatabase();
+  const row = db
+    .prepare(`SELECT value FROM settings WHERE key = 'vpn_udid'`)
+    .get() as { value: string } | undefined;
+  const existing = (row?.value ?? '').trim();
+  if (existing) return existing;
+
+  const generated = crypto.randomUUID();
+  db.prepare(
+    `INSERT INTO settings (key, value) VALUES ('vpn_udid', ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+  ).run(generated);
+  return generated;
+}
+
+export interface PersistedVpnConfig {
+  region: string;
+  sites: string[];
+}
+
+/** Load persisted VPN preferences from the settings table (defaults to region 'nl', no sites). */
+export function getVpnConfig(): PersistedVpnConfig {
+  const db = getDatabase();
+  const row = db
+    .prepare(`SELECT value FROM settings WHERE key = 'vpn_config'`)
+    .get() as { value: string } | undefined;
+  if (!row) {
+    return { region: 'nl', sites: [] };
+  }
+  try {
+    const parsed = JSON.parse(row.value) as Partial<PersistedVpnConfig>;
+    const region = String(parsed.region || 'nl').trim().toLowerCase() || 'nl';
+    const sites = Array.isArray(parsed.sites)
+      ? Array.from(new Set(parsed.sites.map((s) => String(s).trim().toLowerCase()).filter(Boolean)))
+      : [];
+    return { region, sites };
+  } catch {
+    return { region: 'nl', sites: [] };
+  }
+}
+
+/** Persist VPN preferences into the settings table. */
+export function setVpnConfig(config: PersistedVpnConfig): PersistedVpnConfig {
+  const db = getDatabase();
+  const normalized: PersistedVpnConfig = {
+    region: String(config.region || 'nl').trim().toLowerCase() || 'nl',
+    sites: Array.isArray(config.sites)
+      ? Array.from(new Set(config.sites.map((s) => String(s).trim().toLowerCase()).filter(Boolean)))
+      : [],
+  };
+  db.prepare(
+    `INSERT INTO settings (key, value) VALUES ('vpn_config', ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+  ).run(JSON.stringify(normalized));
+  return normalized;
 }
 
 export function recordAppOpen(): { openCount: number; shouldShowStarPrompt: boolean } {

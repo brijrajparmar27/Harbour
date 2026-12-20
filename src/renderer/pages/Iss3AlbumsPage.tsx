@@ -24,6 +24,7 @@ import { WindowsBootSpinner } from '../components/WindowsBootSpinner';
 import { useShallow } from 'zustand/react/shallow';
 import type { JobTelemetry } from '../../shared/ws-protocol';
 import { useTelemetryStore } from '../stores/telemetry-store';
+import { isVpnBlockError, useAutoVpnPrompt, type VpnPromptRequest } from '../utils/vpn';
 
 type ViewMode = 'feed' | 'album';
 
@@ -43,6 +44,8 @@ interface Iss3AlbumsPageProps {
   statusBanner?: React.ReactNode;
   externalTarget?: { url: string; nonce: number } | null;
   onExternalBack?: () => void;
+  vpnSites?: string[];
+  onPromptVpn?: (req: VpnPromptRequest) => void;
 }
 
 function itemToEnqueueItem(item: EromeMediaItem, album: EromeAlbum): DownloadEnqueueItem {
@@ -556,6 +559,8 @@ export function Iss3AlbumsPage({
   statusBanner,
   externalTarget,
   onExternalBack,
+  vpnSites = [],
+  onPromptVpn,
 }: Iss3AlbumsPageProps): React.ReactElement {
   const queryClient = useQueryClient();
   const lastResetNonceRef = useRef(homeResetNonce);
@@ -624,6 +629,19 @@ export function Iss3AlbumsPage({
   const activeFeedQuery = isSearching ? searchQuery : browseQuery;
   const feedData = activeFeedQuery.data;
 
+  useAutoVpnPrompt({
+    enabled: isActive && !isVerifying && viewMode === 'feed' && activeFeedQuery.isError,
+    error: activeFeedQuery.error,
+    errorSignature: `iss3_albums|${debouncedQuery}|${page}|${activeFeedQuery.errorUpdatedAt}`,
+    siteKey: 'indiansexstories3_albums',
+    siteName: 'IndianSexStories3 Photos',
+    vpnSites,
+    onPromptVpn,
+    onRetry: () => {
+      void activeFeedQuery.refetch();
+    },
+  });
+
   const recordAlbumUrls = useCallback((album: EromeAlbum) => {
     setAlbumItemUrlsByAlbum((prev) => ({
       ...prev,
@@ -644,6 +662,17 @@ export function Iss3AlbumsPage({
         recordAlbumUrls(fetched);
         setActiveAlbum(fetched);
       } catch (err) {
+        if (
+          isVpnBlockError(err) &&
+          onPromptVpn &&
+          !vpnSites.includes('indiansexstories3_albums')
+        ) {
+          onPromptVpn({
+            siteKey: 'indiansexstories3_albums',
+            siteName: 'IndianSexStories3 Photos',
+            onRetry: () => openAlbum(trimmed),
+          });
+        }
         setAlbumError(err instanceof Error ? err.message : String(err));
         setActiveAlbum(null);
       } finally {
@@ -718,11 +747,14 @@ export function Iss3AlbumsPage({
     if (isSearching) {
       void queryClient.invalidateQueries({ queryKey: ['iss3-albums-search'] });
     } else {
-      void queryClient.fetchQuery({
-        queryKey: ['iss3-albums-browse', DEFAULT_FEED_URL, page],
-        queryFn: () =>
-          window.api.iss3AlbumsBrowse({ url: DEFAULT_FEED_URL, page, forceRefresh: true }),
-      });
+      void queryClient
+        .fetchQuery({
+          queryKey: ['iss3-albums-browse', DEFAULT_FEED_URL, page],
+          queryFn: () =>
+            window.api.iss3AlbumsBrowse({ url: DEFAULT_FEED_URL, page, forceRefresh: true }),
+          staleTime: 0,
+        })
+        .catch(() => {});
     }
   };
 

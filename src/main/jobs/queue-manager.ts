@@ -556,9 +556,16 @@ export class QueueManager {
 
   private async handleHanimeExtractRequest(reqId: string, slug: string): Promise<void> {
     try {
+      const ws = this.supervisor.getWsClient();
       const sig1 = await this.hanimeWorker.generateSignature(5000);
-      const csrfRes = await fetch('https://ct.hanime.tv/csrf-token', {
+      const csrfRes = await ws.sendCommand<{
+        status: number;
+        headers: Record<string, string>;
+        body: string;
+      }>({
+        cmd: 'hanimetv.fetch',
         method: 'GET',
+        url: 'https://ct.hanime.tv/csrf-token',
         headers: {
           accept: 'application/json',
           'content-type': 'application/json',
@@ -571,10 +578,10 @@ export class QueueManager {
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
         },
       });
-      if (!csrfRes.ok) {
+      if (csrfRes.status < 200 || csrfRes.status >= 300) {
         throw new Error(`CSRF request failed (${csrfRes.status})`);
       }
-      const csrfData = (await csrfRes.json()) as { csrf_token?: string };
+      const csrfData = JSON.parse(csrfRes.body) as { csrf_token?: string };
       const csrfToken = csrfData.csrf_token;
       if (!csrfToken) throw new Error('No csrf_token returned');
 
@@ -585,8 +592,14 @@ export class QueueManager {
         slug,
       });
 
-      const hsRes = await fetch('https://auth.hanime.tv/api/v11/handshake', {
+      const hsRes = await ws.sendCommand<{
+        status: number;
+        headers: Record<string, string>;
+        body: string;
+      }>({
+        cmd: 'hanimetv.fetch',
         method: 'POST',
+        url: 'https://auth.hanime.tv/api/v11/handshake',
         headers: {
           accept: 'application/json',
           'content-type': 'application/json',
@@ -602,7 +615,7 @@ export class QueueManager {
         body: JSON.stringify({ token: encryptedToken, csrf_token: csrfToken }),
       });
 
-      const xToken = hsRes.headers.get('x-token');
+      const xToken = hsRes.headers['x-token'];
       if (!xToken) {
         throw new Error(`Handshake failed (${hsRes.status})`);
       }

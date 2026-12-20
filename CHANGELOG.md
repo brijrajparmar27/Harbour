@@ -1,5 +1,24 @@
 # Changelog
 
+## What's Changed in v0.4
+
+### Per-Site Split-Routing VPN
+- **Built-In Per-Site VPN**: Added opt-in split-routing VPN support (`VeePnClient` / `VpnManager`) so only selected blocked or geo-restricted platforms route through the VPN proxy while all other platforms stay direct.
+- **Smart VPN Prompt Modal**: Added an interactive prompt modal (`VpnPromptModal`) when browsing, album loading, or playback encounters geo-blocked, unreachable, or timed-out sites, supporting single-site and multi-site activation with region selection and automatic retry.
+- **Title Bar & Settings Controls**: Added a live VPN status indicator in the title bar and dedicated VPN management in **Settings** (region switcher, active tunneled site toggles, Disconnect All, and VPN log access).
+- **Cloudflare Window Proxy Sync**: Routed the `persist:cf` Cloudflare challenge window through a site's active VPN proxy and cleared stale `cf_clearance` cookies when toggling VPN per site.
+
+### Geo-Block Detection & Networking Reliability
+- **Geo-Block Classification**: Added `GEO_BLOCKED` (`geo_blocked`) detection in mirror crawlers and site probes to distinguish regional blocks (such as HTTP 451 or geo-restriction pages) from Cloudflare challenges and mark `vpnEligible` platforms.
+- **Dual-Session Sidecar Pools**: Isolated direct and VPN HTTP sessions in `http_pools.py` using `site_request_context` across video extractors, preview proxy streaming, downloads, Erome, Coomer, and HanimeTV fetches.
+- **Automatic Recovery & Tuning**: Added `vpn.probe` server verification, `vpn.proxy_error` automatic proxy recovery on auth/connect failures, graceful retirement of in-flight sessions during VPN rotation, and VPN-aware timeout and retry budgets.
+
+### UI & Test Coverage
+- **Platform Availability & Browse Polish**: Updated inline platform cards, category browse, albums browse, video player, and dropdown `Select` components for smoother VPN recovery flows.
+- **New Automated Tests**: Added `sidecar/tests/test_geo_block_detection.py` and `sidecar/tests/test_vpn_split_routing.py` covering geo-block detection, split-routing isolation, and proxy failover.
+
+---
+
 ## What's Changed in v0.3
 
 ### New Sites & Categories

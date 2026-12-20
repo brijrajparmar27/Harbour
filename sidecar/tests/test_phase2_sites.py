@@ -182,11 +182,10 @@ async def test_hentaimama_resolver_fallback_and_headers(monkeypatch: pytest.Monk
     async def fake_fetch_mirrors(url, site_key, validate, **kwargs):
         return SimpleNamespace(status_code=200, content=ep_html.encode(), text=ep_html, url=url), "hentaimama.io", "ok"
 
-    class FakeSession:
-        async def post(self, url, data=None, headers=None, timeout=15.0):
-            if data["i"] == "5":
-                return SimpleNamespace(status_code=200, json=lambda: ["", "", "", "", '<iframe src="https://hentaimama.io/?dt_embed=r2-mp4&p=1"></iframe>'])
-            return SimpleNamespace(status_code=200, json=lambda: ["", "", '<iframe src="https://hentaimama.io/?dt_embed=hls&p=2"></iframe>'])
+    async def fake_post(url, data=None, headers=None, timeout=15.0, **kwargs):
+        if data["i"] == "5":
+            return SimpleNamespace(status_code=200, json=lambda: ["", "", "", "", '<iframe src="https://hentaimama.io/?dt_embed=r2-mp4&p=1"></iframe>'])
+        return SimpleNamespace(status_code=200, json=lambda: ["", "", '<iframe src="https://hentaimama.io/?dt_embed=hls&p=2"></iframe>'])
 
     async def fake_get(url, headers=None, timeout=15.0, **kwargs):
         if "dt_embed=r2-mp4" in url:
@@ -196,7 +195,7 @@ async def test_hentaimama_resolver_fallback_and_headers(monkeypatch: pytest.Monk
         raise AssertionError(f"Unexpected GET {url}")
 
     monkeypatch.setattr(url_handlers, "fetch_with_mirrors", fake_fetch_mirrors)
-    monkeypatch.setattr(url_handlers.interactive_pool, "get_session", lambda: FakeSession())
+    monkeypatch.setattr(url_handlers.interactive_pool, "post", AsyncMock(side_effect=fake_post))
     monkeypatch.setattr(url_handlers.interactive_pool, "get", AsyncMock(side_effect=fake_get))
 
     res = await url_handlers.resolve_stream("https://hentaimama.io/episodes/sample-1/")

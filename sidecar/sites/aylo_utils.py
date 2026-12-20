@@ -201,12 +201,13 @@ async def _default_fetch_json(
         eff_cookies.update(ov.get("cookies") or {})
     if cookies:
         eff_cookies.update({str(k): str(v) for k, v in cookies.items() if k and v is not None})
+    eff_timeout = 25.0 if runtime_config.is_vpn_site(site_key, url) else 15.0
     async with host_limiter.acquire(url, site_key=site_key):
         resp = await interactive_pool.get(
             url,
             headers=eff_headers,
             cookies=eff_cookies or None,
-            timeout=15.0,
+            timeout=eff_timeout,
         )
     status = getattr(resp, "status_code", 0)
     if status >= 400:

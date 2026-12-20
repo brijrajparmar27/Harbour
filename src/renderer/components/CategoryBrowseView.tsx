@@ -4,6 +4,7 @@ import {
   Activity,
   ChevronLeft,
   ChevronRight,
+  Globe,
   RefreshCw,
   Search,
   Settings,
@@ -18,6 +19,12 @@ import type {
   SiteProbeResult,
   VideoCard,
 } from '../../shared/ipc';
+import {
+  isVpnBlockError,
+  isVpnEligibleProbe,
+  useAutoVpnPrompt,
+  type VpnPromptRequest,
+} from '../utils/vpn';
 import {
   TabAvailabilityCenterCard,
   TabCloudflareBanner,
@@ -89,6 +96,8 @@ interface CategoryBrowseViewProps {
   onCancelDownload: (download: DownloadSummary) => void;
   onCheckAvailability: () => void;
   onOpenSettings: () => void;
+  vpnSites?: string[];
+  onPromptVpn?: (req: VpnPromptRequest) => void;
 }
 
 export function CategoryBrowseView({
@@ -115,6 +124,8 @@ export function CategoryBrowseView({
   onCancelDownload,
   onCheckAvailability,
   onOpenSettings,
+  vpnSites = [],
+  onPromptVpn,
 }: CategoryBrowseViewProps): React.ReactElement {
   const queryClient = useQueryClient();
   const { site, categoryUrl, page, searchInput, debouncedSearch, resetNonce } = state;
@@ -163,12 +174,17 @@ export function CategoryBrowseView({
     [sites, probeResults]
   );
 
+  const hasVpnEligibleSite = useMemo(
+    () => sites.some((s) => isVpnEligibleProbe(probeResults[s.key])),
+    [sites, probeResults]
+  );
+
   const showCenterAvailabilityCard =
     sites.length > 0 &&
     site === 'all' &&
     !isSearching &&
     availableSites.length === 0 &&
-    (pendingProbeSites.length > 0 || sidecarFailed);
+    (pendingProbeSites.length > 0 || sidecarFailed || hasVpnEligibleSite);
 
   const showPendingBanner =
     !showCenterAvailabilityCard && sites.length > 0 && pendingProbeSites.length > 0;
@@ -320,7 +336,37 @@ export function CategoryBrowseView({
     activeTargetSites.length > 0 &&
     activeBrowseItems.length === 0 &&
     activeQueries.every((q) => q.isError);
-  const firstQueryError = activeQueries.find((q) => q.error)?.error;
+  const firstErroredQuery = activeQueries.find((q) => q.isError);
+  const firstQueryError = firstErroredQuery?.error;
+  const blockedErrorSiteKey = site !== 'all' ? site : (activeTargetSites[0] ?? '');
+  const blockedErrorSiteName =
+    sites.find((s) => s.key === blockedErrorSiteKey)?.name ?? blockedErrorSiteKey;
+  const canPromptVpnOnError = Boolean(
+    allQueriesErrored &&
+      blockedErrorSiteKey &&
+      isVpnBlockError(firstQueryError) &&
+      !vpnSites.includes(blockedErrorSiteKey) &&
+      onPromptVpn
+  );
+
+  const retryErroredQueries = useCallback(() => {
+    for (const q of activeQueries) {
+      if (q.isError) {
+        void q.refetch();
+      }
+    }
+  }, [activeQueries]);
+
+  useAutoVpnPrompt({
+    enabled: isActive && allQueriesErrored,
+    error: firstQueryError,
+    errorSignature: `${category}|${site}|${effectiveCategoryUrl}|${debouncedSearch}|${page}|${firstErroredQuery?.errorUpdatedAt ?? 0}`,
+    siteKey: blockedErrorSiteKey,
+    siteName: blockedErrorSiteName,
+    vpnSites,
+    onPromptVpn,
+    onRetry: retryErroredQueries,
+  });
 
   const prefetchNextPage = useCallback(() => {
     if (!sidecarReady || !hasMore || !isActive) return;
@@ -433,6 +479,26 @@ export function CategoryBrowseView({
           ariaLabel="Platform"
           value={site}
           onChange={(nextSite) => {
+            if (
+              nextSite !== 'all' &&
+              isVpnEligibleProbe(probeResults[nextSite]) &&
+              onPromptVpn
+            ) {
+              const targetName = sites.find((s) => s.key === nextSite)?.name ?? nextSite;
+              onPromptVpn({
+                siteKey: nextSite,
+                siteName: targetName,
+                onRetry: () => {
+                  updateState((prev) => ({
+                    ...prev,
+                    site: nextSite,
+                    categoryUrl: '',
+                    page: 1,
+                  }));
+                },
+              });
+              return;
+            }
             updateState((prev) => ({
               ...prev,
               site: nextSite,
@@ -457,18 +523,21 @@ export function CategoryBrowseView({
             ...sites.map((s) => {
               const probe = probeResults[s.key];
               const isCf = probe?.status === 'cf_required';
+              const isVpnEligible = isVpnEligibleProbe(probe);
               const unavailable = Boolean(probe && probe.status !== 'checking' && !probe.available);
               return {
                 value: s.key,
                 label: s.name,
-                disabled: unavailable && !isCf,
+                disabled: unavailable && !isCf && !isVpnEligible,
                 badge:
                   verifyingSite === s.key
                     ? 'Verifying'
                     : unavailable
                       ? isCf
                         ? 'CF'
-                        : 'Offline'
+                        : isVpnEligible
+                          ? 'VPN'
+                          : 'Offline'
                       : undefined,
               };
             }),
@@ -558,7 +627,14 @@ export function CategoryBrowseView({
         <button
           type="button"
           title="Refresh"
+          disabled={pendingCount > 0}
           onClick={() => {
+            if (activeTargetSites.length === 0) {
+              if (pendingProbeSites.length === 0) {
+                onCheckAvailability();
+              }
+              return;
+            }
             if (isSearching) {
               for (const sKey of searchTargetSites) {
                 void queryClient.invalidateQueries({
@@ -567,23 +643,26 @@ export function CategoryBrowseView({
               }
             } else {
               for (const sKey of browseTargetSites) {
-                void queryClient.fetchQuery({
-                  queryKey: ['browse', sKey, effectiveCategoryUrl, page],
-                  queryFn: () =>
-                    window.api.fetchBrowse({
-                      site: sKey,
-                      url: effectiveCategoryUrl,
-                      page,
-                      forceRefresh: true,
-                    }),
-                });
+                void queryClient
+                  .fetchQuery({
+                    queryKey: ['browse', sKey, effectiveCategoryUrl, page],
+                    queryFn: () =>
+                      window.api.fetchBrowse({
+                        site: sKey,
+                        url: effectiveCategoryUrl,
+                        page,
+                        forceRefresh: true,
+                      }),
+                    staleTime: 0,
+                  })
+                  .catch(() => {});
               }
             }
           }}
           className="btn-base btn-outline"
           style={{ width: 40, height: 40, padding: 0, borderRadius: 9999 }}
         >
-          <RefreshCw size={15} />
+          <RefreshCw size={15} className={pendingCount > 0 ? 'spin' : undefined} />
         </button>
       </div>
 
@@ -633,15 +712,44 @@ export function CategoryBrowseView({
           results={probeResults}
           verifyingSite={verifyingSite}
           onVerifyCf={onVerifyCf}
+          onUseVpn={
+            onPromptVpn
+              ? (siteKey, siteName) => onPromptVpn({ siteKey, siteName, source: 'manual' })
+              : undefined
+          }
+          onUseVpnAll={
+            onPromptVpn
+              ? (blockedSites) => onPromptVpn({ sites: blockedSites, source: 'manual' })
+              : undefined
+          }
           onRetryTab={onCheckAvailability}
         />
       ) : allQueriesErrored ? (
-        <div
-          className="pill-base pill-error"
-          style={{ alignSelf: 'flex-start', padding: '8px 14px', fontSize: 13 }}
-        >
-          {isSearching ? 'Search failed' : `Failed to load ${site}`}:{' '}
-          {firstQueryError instanceof Error ? firstQueryError.message : 'Unknown error'}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <div
+            className="pill-base pill-error"
+            style={{ alignSelf: 'flex-start', padding: '8px 14px', fontSize: 13 }}
+          >
+            {isSearching ? 'Search failed' : `Failed to load ${site}`}:{' '}
+            {firstQueryError instanceof Error ? firstQueryError.message : 'Unknown error'}
+          </div>
+          {canPromptVpnOnError && (
+            <button
+              type="button"
+              onClick={() =>
+                onPromptVpn?.({
+                  siteKey: blockedErrorSiteKey,
+                  siteName: blockedErrorSiteName,
+                  onRetry: retryErroredQueries,
+                })
+              }
+              className="btn-base btn-primary"
+              style={{ height: 34, padding: '0 14px', fontSize: 12.5, borderRadius: 9999 }}
+            >
+              <Globe size={13} />
+              <span>Connect VPN &amp; Retry</span>
+            </button>
+          )}
         </div>
       ) : (
         <VideoGrid

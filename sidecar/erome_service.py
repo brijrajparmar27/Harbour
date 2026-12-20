@@ -4,7 +4,14 @@ from urllib.parse import urlsplit
 
 from aiohttp import web
 
-from http_pools import DEFAULT_USER_AGENT, host_limiter, interactive_pool, referer_for_site, runtime_config
+from http_pools import (
+    DEFAULT_USER_AGENT,
+    host_limiter,
+    interactive_pool,
+    referer_for_site,
+    runtime_config,
+    site_request_context,
+)
 from sites import erome
 from sites.manifest import canonical_site_key, site_key_from_url
 
@@ -47,43 +54,44 @@ def _build_internal_media_handler(is_authorized: IsAuthorizedFn):
 
         upstream = None
         try:
-            async with host_limiter.acquire(target_url, site_key=site):
-                upstream = await interactive_pool.get(
-                    target_url,
-                    headers=headers,
-                    cookies=cookies,
-                    timeout=20.0,
-                    stream=True,
-                )
-                status = getattr(upstream, "status_code", 502)
-                if status in (429, 503):
-                    host_limiter.record_throttle(target_url, status, site_key=site)
-                    return web.Response(status=status, text=f"Upstream HTTP {status}")
-                if status >= 400:
-                    return web.Response(status=status, text=f"Upstream HTTP {status}")
+            with site_request_context(site):
+                async with host_limiter.acquire(target_url, site_key=site):
+                    upstream = await interactive_pool.get(
+                        target_url,
+                        headers=headers,
+                        cookies=cookies,
+                        timeout=20.0,
+                        stream=True,
+                    )
+                    status = getattr(upstream, "status_code", 502)
+                    if status in (429, 503):
+                        host_limiter.record_throttle(target_url, status, site_key=site)
+                        return web.Response(status=status, text=f"Upstream HTTP {status}")
+                    if status >= 400:
+                        return web.Response(status=status, text=f"Upstream HTTP {status}")
 
-                content_type = erome.infer_mime_type(
-                    target_url, upstream.headers.get("content-type", "")
-                )
-                resp = web.StreamResponse(
-                    status=200,
-                    headers={
-                        "Content-Type": content_type,
-                        "Cache-Control": "no-store",
-                    },
-                )
-                cl = upstream.headers.get("content-length")
-                if cl and cl.isdigit():
-                    resp.content_length = int(cl)
+                    content_type = erome.infer_mime_type(
+                        target_url, upstream.headers.get("content-type", "")
+                    )
+                    resp = web.StreamResponse(
+                        status=200,
+                        headers={
+                            "Content-Type": content_type,
+                            "Cache-Control": "no-store",
+                        },
+                    )
+                    cl = upstream.headers.get("content-length")
+                    if cl and cl.isdigit():
+                        resp.content_length = int(cl)
 
-                await resp.prepare(request)
-                async for chunk in upstream.aiter_content(chunk_size=32768):
-                    if not chunk:
-                        continue
-                    await resp.write(chunk)
-                await resp.write_eof()
-                host_limiter.record_success(target_url, site_key=site)
-                return resp
+                    await resp.prepare(request)
+                    async for chunk in upstream.aiter_content(chunk_size=32768):
+                        if not chunk:
+                            continue
+                        await resp.write(chunk)
+                    await resp.write_eof()
+                    host_limiter.record_success(target_url, site_key=site)
+                    return resp
         except (asyncio.CancelledError, ConnectionResetError):
             raise
         except Exception as exc:
@@ -111,19 +119,22 @@ async def handle_ws_command(
     """Handle Erome WebSocket commands. Returns True if cmd was handled."""
     if cmd == "erome.album":
         url = str(payload.get("url") or "")
-        data = await erome.fetch_album(url)
+        with site_request_context(erome.SITE_KEY):
+            data = await erome.fetch_album(url)
         await send_ok(data)
         return True
     if cmd == "erome.browse":
         url = str(payload.get("url") or "")
         page = int(payload.get("page") or 1)
-        data = await erome.browse_feed(url, page)
+        with site_request_context(erome.SITE_KEY):
+            data = await erome.browse_feed(url, page)
         await send_ok(data)
         return True
     if cmd == "erome.search":
         query = str(payload.get("query") or "")
         page = int(payload.get("page") or 1)
-        data = await erome.search_albums(query, page)
+        with site_request_context(erome.SITE_KEY):
+            data = await erome.search_albums(query, page)
         await send_ok(data)
         return True
     return False

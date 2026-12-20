@@ -30,8 +30,10 @@ from sites import (
     xhamster,
     youporn,
 )
+from http_pools import runtime_config
 from sites.crawler_utils import (
     CfChallengeRequiredError,
+    GeoBlockedError,
     MirrorsBlockedError,
     fetch_overrides_context,
 )
@@ -143,14 +145,19 @@ async def probe_site(site: str, timeout: float = 7.0) -> Dict[str, Any]:
         site_key = adapter.SITE_KEY
         site_name = adapter.SITE_NAME
 
+    is_vpn_fn = getattr(runtime_config, "is_vpn_site", None)
+    is_vpn = bool(is_vpn_fn(site_key)) if callable(is_vpn_fn) else False
+    per_req_timeout = 8.0 if is_vpn else 3.0
+    outer_timeout = max(timeout, 12.0) if is_vpn else timeout
+
     t0 = time.monotonic()
     try:
-        with fetch_overrides_context(timeout=3.0, max_retries_per_host=1):
+        with fetch_overrides_context(timeout=per_req_timeout, max_retries_per_host=1):
             if is_album:
-                items = await asyncio.wait_for(_probe_album_items(site_key), timeout=timeout)
+                items = await asyncio.wait_for(_probe_album_items(site_key), timeout=outer_timeout)
                 result = None
             else:
-                result = await asyncio.wait_for(browse_site(site_key, "", 1), timeout=timeout)
+                result = await asyncio.wait_for(browse_site(site_key, "", 1), timeout=outer_timeout)
                 items = result.get("items") or []
         latency_ms = int((time.monotonic() - t0) * 1000)
         if items:
@@ -183,7 +190,19 @@ async def probe_site(site: str, timeout: float = 7.0) -> Dict[str, Any]:
             "host": exc.host,
             "latencyMs": latency_ms,
         }
-    except MirrorsBlockedError:
+    except GeoBlockedError as exc:
+        latency_ms = int((time.monotonic() - t0) * 1000)
+        return {
+            "site": site_key,
+            "name": site_name,
+            "available": False,
+            "status": "geo_blocked",
+            "reason": "Geo-blocked in your region",
+            "host": exc.host,
+            "vpnEligible": True,
+            "latencyMs": latency_ms,
+        }
+    except MirrorsBlockedError as exc:
         latency_ms = int((time.monotonic() - t0) * 1000)
         return {
             "site": site_key,
@@ -191,6 +210,8 @@ async def probe_site(site: str, timeout: float = 7.0) -> Dict[str, Any]:
             "available": False,
             "status": "blocked",
             "reason": "All mirrors unreachable",
+            "host": exc.host,
+            "vpnEligible": True,
             "latencyMs": latency_ms,
         }
     except asyncio.TimeoutError:
@@ -201,6 +222,7 @@ async def probe_site(site: str, timeout: float = 7.0) -> Dict[str, Any]:
             "available": False,
             "status": "timeout",
             "reason": "Timed out",
+            "vpnEligible": True,
             "latencyMs": latency_ms,
         }
     except Exception as exc:

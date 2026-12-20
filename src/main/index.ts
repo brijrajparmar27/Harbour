@@ -19,6 +19,8 @@ import type {
   SiteProbeResult,
   UpdateCheckResult,
   VideoCard,
+  VpnLocation,
+  VpnState,
 } from '../shared/ipc';
 import { runLegacyMigration } from './db/legacy-import';
 import {
@@ -41,7 +43,7 @@ import {
   getCachedDownloads,
   initDatabase,
 } from './db/sqlite';
-import { solveCloudflareChallenge } from './cf/challenge-window';
+import { setCfVpnProxyProvider, solveCloudflareChallenge } from './cf/challenge-window';
 import { HanimeTvWorkerHost, resolveHanimeVendorPath } from './extractors/hanimetv-worker';
 import { QueueManager } from './jobs/queue-manager';
 import { registerCoomerIpcHandlers } from './coomer/coomer-ipc';
@@ -53,10 +55,13 @@ import { SidecarSupervisor } from './sidecar/supervisor';
 import { SidecarError } from './sidecar/ws-client';
 import { siteRegistry } from './sites/site-registry';
 import { checkForUpdates } from './updater/github-updater';
+import { ensureVpnLogFile, formatErrorDetails, initVpnLogger, logVpn } from './vpn/vpn-logger';
+import { VpnManager } from './vpn/vpn-manager';
 
 const processStartMs = Date.now();
 let mainWindow: BrowserWindow | null = null;
 let supervisor: SidecarSupervisor | null = null;
+let vpnManager: VpnManager | null = null;
 let thumbManager: ThumbCacheManager | null = null;
 let hanimeWorker: HanimeTvWorkerHost | null = null;
 let queueManager: QueueManager | null = null;
@@ -325,13 +330,14 @@ function registerIpcHandlers(): void {
       };
     }
     try {
+      const isVpn = Boolean(vpnManager?.isSiteEnabled(site));
       const res = await supervisor.getWsClient().sendCommand<SiteProbeResult>(
         {
           cmd: 'sites.probe',
           site,
-          timeout: 7.0,
+          timeout: isVpn ? 12.0 : 7.0,
         },
-        12_000
+        isVpn ? 18_000 : 12_000
       );
       if (res.available && res.browseResult) {
         setBrowseCache(`${site}:default:1`, res.browseResult, 5 * 60 * 1000);
@@ -590,6 +596,8 @@ function registerIpcHandlers(): void {
         throw new Error('Sidecar is not ready');
       }
       const pref = args.resolutionPref || queueManager?.getSettings().resolutionPref || 'best';
+      const siteKey = siteRegistry.siteKeyFromUrl(args.url) || '';
+      const isVpn = Boolean(siteKey && vpnManager?.isSiteEnabled(siteKey));
       const data = await runWithCfRetry(args.url, () =>
         supervisor!.getWsClient().sendCommand<{
           token: string;
@@ -605,7 +613,7 @@ function registerIpcHandlers(): void {
           prefetch_count: 2,
           direct_url: args.directUrl,
           referer: args.referer,
-        }, 30_000)
+        }, isVpn ? 60_000 : 45_000)
       );
       return {
         token: data.token,
@@ -649,6 +657,72 @@ function registerIpcHandlers(): void {
       customPath: settings?.externalPlayerPath ?? '',
     });
   });
+
+  ipcMain.handle('vpn:getState', (): VpnState => {
+    if (!vpnManager) {
+      return {
+        status: 'disconnected',
+        region: 'nl',
+        locationName: 'Amsterdam',
+        activeServerIp: null,
+        proxyUrl: '',
+        sites: [],
+        locations: [],
+        lastError: null,
+        latencyMs: null,
+      };
+    }
+    return vpnManager.getState();
+  });
+
+  ipcMain.handle(
+    'vpn:getLocations',
+    async (_event, args?: { forceRefresh?: boolean }): Promise<VpnLocation[]> => {
+      if (!vpnManager) return [];
+      return vpnManager.getLocations(Boolean(args?.forceRefresh));
+    }
+  );
+
+  ipcMain.handle(
+    'vpn:connectSite',
+    async (_event, args: { siteKey: string; region?: string }): Promise<VpnState> => {
+      if (!vpnManager) throw new Error('VPN manager not initialized');
+      return vpnManager.enableForSite(args.siteKey, args.region);
+    }
+  );
+
+  ipcMain.handle(
+    'vpn:connectSites',
+    async (_event, args: { siteKeys: string[]; region?: string }): Promise<VpnState> => {
+      if (!vpnManager) throw new Error('VPN manager not initialized');
+      return vpnManager.enableForSites(args.siteKeys, args.region);
+    }
+  );
+
+  ipcMain.handle(
+    'vpn:disconnectSite',
+    async (_event, args: { siteKey: string }): Promise<VpnState> => {
+      if (!vpnManager) throw new Error('VPN manager not initialized');
+      return vpnManager.disableForSite(args.siteKey);
+    }
+  );
+
+  ipcMain.handle('vpn:disconnectAll', async (): Promise<VpnState> => {
+    if (!vpnManager) throw new Error('VPN manager not initialized');
+    return vpnManager.disconnect();
+  });
+
+  ipcMain.handle('vpn:openLog', async (): Promise<{ ok: boolean; path?: string; error?: string }> => {
+    const logPath = ensureVpnLogFile();
+    if (!logPath) {
+      return { ok: false, error: 'VPN log path is not initialized' };
+    }
+    const errMsg = await shell.openPath(logPath);
+    if (errMsg) {
+      return { ok: false, path: logPath, error: errMsg };
+    }
+    return { ok: true, path: logPath };
+  });
 }
 
 app.setName('Harbour');
@@ -661,7 +735,9 @@ app.whenReady().then(() => {
   }
 
   const dbStart = Date.now();
-  initDatabase(app.getPath('userData'));
+  const userDataPath = app.getPath('userData');
+  initDatabase(userDataPath);
+  initVpnLogger(userDataPath);
   const defaultDestDir = path.join(app.getPath('downloads'), 'Harbour');
   try {
     const migRes = runLegacyMigration({ defaultDestDir });
@@ -680,6 +756,15 @@ app.whenReady().then(() => {
       mainWindow.webContents.send('sidecar:status', status);
     }
   });
+
+  vpnManager = new VpnManager({ supervisor });
+  vpnManager.setOnStateChange((state) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('vpn:stateChanged', state);
+    }
+  });
+  supervisor.setVpnConfigProvider(() => vpnManager?.getSyncConfig());
+  setCfVpnProxyProvider((siteKey) => vpnManager?.getProxyForSite(siteKey) ?? null);
 
   thumbManager = new ThumbCacheManager(app.getPath('userData'), {
     getPort: () => supervisor?.getStatus().port ?? null,
@@ -715,6 +800,18 @@ app.whenReady().then(() => {
   });
 
   supervisor.getWsClient().setEventHandler((evt) => {
+    if (evt.type === 'vpn.proxy_error') {
+      logVpn('warn', 'Sidecar reported vpn.proxy_error', {
+        status: evt.status,
+        message: evt.message,
+      });
+      void vpnManager?.handleProxyError(evt).catch((err) => {
+        logVpn('error', 'Unhandled error in vpnManager.handleProxyError', {
+          error: formatErrorDetails(err),
+        });
+      });
+      return;
+    }
     queueManager?.handleSidecarEvent(evt);
   });
   supervisor.setOnReady(() => {

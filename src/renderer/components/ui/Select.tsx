@@ -7,6 +7,41 @@ export interface SelectOption {
   label: string;
   disabled?: boolean;
   badge?: string;
+  badgeTone?: 'light' | 'success' | 'info' | 'warning' | 'error';
+  signalBars?: 1 | 2 | 3 | 4;
+  title?: string;
+}
+
+function SignalBarsIcon({ bars }: { bars: 1 | 2 | 3 | 4 }): React.ReactElement {
+  const heights = [4, 7, 10, 13];
+  const activeColor =
+    bars >= 3 ? '#22a06b' : bars === 2 ? '#d97706' : 'currentColor';
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 14 14"
+      fill="none"
+      aria-hidden="true"
+      style={{ flexShrink: 0 }}
+    >
+      {heights.map((h, idx) => {
+        const active = idx < bars;
+        return (
+          <rect
+            key={idx}
+            x={1 + idx * 3.2}
+            y={13 - h}
+            width="2.2"
+            height={h}
+            rx="0.7"
+            fill={active ? activeColor : 'currentColor'}
+            opacity={active ? 1 : 0.22}
+          />
+        );
+      })}
+    </svg>
+  );
 }
 
 interface SelectProps {
@@ -105,15 +140,26 @@ export function Select({
         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {selected?.label ?? value}
         </span>
-        <ChevronDown
-          size={15}
-          style={{
-            color: 'var(--text-secondary)',
-            flexShrink: 0,
-            transform: open ? 'rotate(180deg)' : 'rotate(0deg)',
-            transition: 'transform 180ms cubic-bezier(0.16, 1, 0.3, 1)',
-          }}
-        />
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+          {selected?.signalBars && <SignalBarsIcon bars={selected.signalBars} />}
+          {selected?.badge && (
+            <span
+              className={`pill-base pill-${selected.badgeTone ?? 'light'}`}
+              style={{ padding: '2px 7px', fontSize: 10.5, fontWeight: 600 }}
+            >
+              {selected.badge}
+            </span>
+          )}
+          <ChevronDown
+            size={15}
+            style={{
+              color: 'var(--text-secondary)',
+              flexShrink: 0,
+              transform: open ? 'rotate(180deg)' : 'rotate(0deg)',
+              transition: 'transform 180ms cubic-bezier(0.16, 1, 0.3, 1)',
+            }}
+          />
+        </span>
       </button>
 
       {open &&
@@ -143,7 +189,10 @@ export function Select({
                   key={opt.value}
                   type="button"
                   disabled={isDisabled}
-                  title={isDisabled && opt.badge ? `${opt.label} (${opt.badge})` : opt.label}
+                  title={
+                    opt.title ||
+                    (isDisabled && opt.badge ? `${opt.label} (${opt.badge})` : opt.label)
+                  }
                   onClick={() => {
                     if (isDisabled) return;
                     onChange(opt.value);
@@ -172,9 +221,10 @@ export function Select({
                     {opt.label}
                   </span>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                    {opt.signalBars && <SignalBarsIcon bars={opt.signalBars} />}
                     {opt.badge && (
                       <span
-                        className="pill-base pill-light"
+                        className={`pill-base pill-${opt.badgeTone ?? 'light'}`}
                         style={{ padding: '2px 7px', fontSize: 10.5, fontWeight: 600 }}
                       >
                         {opt.badge}

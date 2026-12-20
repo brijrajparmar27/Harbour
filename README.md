@@ -5,13 +5,13 @@
 
   <p>
     <a href="https://github.com/brijrajparmar27/Harbour/releases/latest">
-      <img src="https://img.shields.io/badge/Download_Harbour-v0.3.0-2563eb?style=for-the-badge" alt="Download Harbour" height="36" />
+      <img src="https://img.shields.io/badge/Download_Harbour-v0.4.0-2563eb?style=for-the-badge" alt="Download Harbour" height="36" />
     </a>
   </p>
 
   <p>
     <a href="https://github.com/brijrajparmar27/Harbour/releases">
-      <img src="https://img.shields.io/badge/version-0.3.0-blue?style=for-the-badge" alt="Version 0.3.0" />
+      <img src="https://img.shields.io/badge/version-0.4.0-blue?style=for-the-badge" alt="Version 0.4.0" />
     </a>
     <a href="https://github.com/brijrajparmar27/Harbour/releases">
       <img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Windows-lightgrey?style=for-the-badge" alt="macOS and Windows" />
@@ -108,7 +108,7 @@ Harbour currently supports **26 platforms** out of the box (23 video sites + 3 a
 
 <p>
   <a href="https://github.com/brijrajparmar27/Harbour/releases/latest">
-    <img src="https://img.shields.io/badge/Download_Latest_Release-v0.3.0-2563eb?style=for-the-badge" alt="Download Latest Release" />
+    <img src="https://img.shields.io/badge/Download_Latest_Release-v0.4.0-2563eb?style=for-the-badge" alt="Download Latest Release" />
   </a>
   &nbsp;
   <a href="https://github.com/brijrajparmar27/Harbour/releases">

@@ -1,13 +1,16 @@
 import React, { useEffect, useState } from 'react';
-import { Minus, Moon, Square, Sun, X, Copy } from 'lucide-react';
-import type { SidecarStatus } from '../../../shared/ipc';
+import { Copy, Minus, Moon, Shield, Square, Sun, X } from 'lucide-react';
+import type { SidecarStatus, VpnState } from '../../../shared/ipc';
 import harbourLogoBlue from '../../assets/harbour-logo-blue.png';
 import harbourLogoWhite from '../../assets/harbour-logo-white.png';
+import { getLocationCode } from '../../utils/vpn';
 
 interface TitleBarProps {
   title: string;
   subtitle?: string;
   sidecar: SidecarStatus | null;
+  vpnState?: VpnState | null;
+  onDisconnectVpn?: () => void;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
   activeDownloadsCount: number;
@@ -18,6 +21,8 @@ export function TitleBar({
   title,
   subtitle,
   sidecar,
+  vpnState,
+  onDisconnectVpn,
   theme,
   onToggleTheme,
   activeDownloadsCount,
@@ -92,6 +97,54 @@ export function TitleBar({
       </div>
 
       <div className="app-no-drag" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        {vpnState && vpnState.sites.length > 0 && vpnState.status !== 'disconnected' && (
+          <div
+            className={`pill-base ${
+              vpnState.status === 'error'
+                ? 'pill-error'
+                : vpnState.status === 'connecting'
+                  ? 'pill-warning'
+                  : 'pill-success'
+            }`}
+            title={`VPN (${vpnState.locationName}${
+              typeof vpnState.latencyMs === 'number' ? ` · ${vpnState.latencyMs}ms` : ''
+            }): ${vpnState.sites.join(', ')}${vpnState.lastError ? ` — ${vpnState.lastError}` : ''}`}
+            style={{
+              padding: '3px 4px 3px 10px',
+              fontSize: 11.5,
+              fontWeight: 600,
+              gap: 6,
+            }}
+          >
+            <Shield size={12} />
+            <span>
+              {vpnState.status === 'connecting'
+                ? 'VPN: Connecting…'
+                : vpnState.status === 'error'
+                  ? 'VPN: Error'
+                  : `VPN: ${getLocationCode(vpnState.region, vpnState.locations)} (${vpnState.sites.length} ${vpnState.sites.length === 1 ? 'site' : 'sites'})`}
+            </span>
+            {onDisconnectVpn && vpnState.status !== 'connecting' && (
+              <button
+                type="button"
+                onClick={onDisconnectVpn}
+                className="pill-base pill-error"
+                style={{
+                  border: '1px solid rgba(229, 72, 77, 0.35)',
+                  borderRadius: 9999,
+                  padding: '2px 9px',
+                  fontSize: 11,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  lineHeight: 1.25,
+                }}
+              >
+                Disconnect
+              </button>
+            )}
+          </div>
+        )}
+
         {activeDownloadsCount > 0 && (
           <button
             type="button"

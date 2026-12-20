@@ -1,6 +1,7 @@
 import React from 'react';
-import { Check, RefreshCw, ShieldAlert, X } from 'lucide-react';
+import { Check, Globe, RefreshCw, ShieldAlert, X } from 'lucide-react';
 import type { SidecarStatus, SiteInfo, SiteProbeResult } from '../../shared/ipc';
+import { isVpnEligibleProbe } from '../utils/vpn';
 import { WindowsBootSpinner } from './WindowsBootSpinner';
 
 export interface CfBatchProgress {
@@ -19,6 +20,8 @@ interface TabAvailabilityCenterCardProps {
   results: Record<string, SiteProbeResult>;
   verifyingSite: string | null;
   onVerifyCf: (siteKey: string) => void;
+  onUseVpn?: (siteKey: string, siteName: string) => void;
+  onUseVpnAll?: (sites: Array<{ siteKey: string; siteName: string }>) => void;
   onRetryTab: () => void;
 }
 
@@ -29,6 +32,8 @@ export function TabAvailabilityCenterCard({
   results,
   verifyingSite,
   onVerifyCf,
+  onUseVpn,
+  onUseVpnAll,
   onRetryTab,
 }: TabAvailabilityCenterCardProps): React.ReactElement {
   const sidecarReady = sidecar?.state === 'ready';
@@ -39,6 +44,12 @@ export function TabAvailabilityCenterCard({
   }).length;
   const allDone = sites.length > 0 && checkedCount === sites.length;
   const progressPct = sites.length > 0 ? Math.round((checkedCount / sites.length) * 100) : 0;
+  const vpnBlockedSites = sites
+    .filter((s) => {
+      const r = results[s.key];
+      return sidecarReady && !sidecarFailed && r && r.status !== 'checking' && isVpnEligibleProbe(r);
+    })
+    .map((s) => ({ siteKey: s.key, siteName: s.name }));
 
   return (
     <div
@@ -148,6 +159,29 @@ export function TabAvailabilityCenterCard({
               );
             }
 
+            if (!isChecking && isVpnEligibleProbe(probe) && onUseVpn) {
+              return (
+                <button
+                  key={s.key}
+                  type="button"
+                  title={probe?.reason || 'Blocked on your network — click to connect via VPN'}
+                  onClick={() => onUseVpn(s.key, s.name)}
+                  className="pill-base pill-warning"
+                  style={{
+                    padding: '6px 12px',
+                    border: 'none',
+                    cursor: 'pointer',
+                    fontWeight: 600,
+                    fontSize: 12,
+                  }}
+                >
+                  <Globe size={13} />
+                  <span>{s.name}</span>
+                  <span style={{ opacity: 0.85 }}>Blocked — Use VPN</span>
+                </button>
+              );
+            }
+
             return (
               <span
                 key={s.key}
@@ -174,15 +208,28 @@ export function TabAvailabilityCenterCard({
         </div>
 
         {(allDone || sidecarFailed) && (
-          <button
-            type="button"
-            onClick={onRetryTab}
-            className="btn-base btn-outline"
-            style={{ height: 34, padding: '0 14px', fontSize: 12.5, borderRadius: 9999 }}
-          >
-            <RefreshCw size={13} />
-            <span>Re-check</span>
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', justifyContent: 'center' }}>
+            {vpnBlockedSites.length > 1 && onUseVpnAll && (
+              <button
+                type="button"
+                onClick={() => onUseVpnAll(vpnBlockedSites)}
+                className="btn-base btn-primary"
+                style={{ height: 34, padding: '0 14px', fontSize: 12.5, borderRadius: 9999 }}
+              >
+                <Globe size={13} />
+                <span>Unblock All via VPN ({vpnBlockedSites.length})</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onRetryTab}
+              className="btn-base btn-outline"
+              style={{ height: 34, padding: '0 14px', fontSize: 12.5, borderRadius: 9999 }}
+            >
+              <RefreshCw size={13} />
+              <span>Re-check</span>
+            </button>
+          </div>
         )}
       </div>
     </div>

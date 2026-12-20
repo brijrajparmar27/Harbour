@@ -1,9 +1,11 @@
 import asyncio
 import json
 import random
+import sys
 import time
-from contextlib import AsyncExitStack, asynccontextmanager
-from typing import Any, AsyncIterator, Dict, List, Optional
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
+from contextvars import ContextVar
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Iterator, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 import certifi
@@ -14,6 +16,7 @@ from sites.manifest import (
     get_manifest,
     referer_for_site,
     site_key_from_host,
+    site_key_from_url,
 )
 
 DEFAULT_USER_AGENT = (
@@ -21,21 +24,83 @@ DEFAULT_USER_AGENT = (
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
+_current_site_key: ContextVar[str] = ContextVar("_current_site_key", default="")
+
+VpnErrorCallback = Callable[[int, str], Awaitable[None]]
+_vpn_error_callback: Optional[VpnErrorCallback] = None
+
+
+def set_vpn_error_callback(cb: Optional[VpnErrorCallback]) -> None:
+    """Register callback for sidecar-to-main vpn.proxy_error event emission."""
+    global _vpn_error_callback
+    _vpn_error_callback = cb
+
+
+async def emit_vpn_proxy_error(status: int, message: str) -> None:
+    """Notify Electron Main when a VPN-routed request fails proxy auth or drops repeatedly."""
+    print(f"[vpn] emit_vpn_proxy_error status={status} message={message}", file=sys.stderr, flush=True)
+    cb = _vpn_error_callback
+    if cb is None:
+        return
+    try:
+        await cb(status, message)
+    except Exception:
+        pass
+
+
+@contextmanager
+def site_request_context(site_key: str) -> Iterator[None]:
+    """Bind the active canonical site_key for per-site split-routing in HTTP pools."""
+    resolved = canonical_site_key(site_key) if site_key else ""
+    token = _current_site_key.set(resolved)
+    try:
+        yield
+    finally:
+        _current_site_key.reset(token)
+
 
 class RuntimeConfigStore:
-    """Holds proxy and per-site Cloudflare session state synced from Electron Main."""
+    """Holds proxy, VPN split-routing, and per-site Cloudflare session state synced from Electron Main."""
 
     def __init__(self) -> None:
         self.proxy: Dict[str, str] = {"mode": "none", "url": ""}
+        self.vpn: Dict[str, Any] = {"enabled": False, "proxy_url": "", "sites": set()}
         self.sessions_by_key: Dict[str, Dict[str, Any]] = {}
         self.sessions_by_host: Dict[str, Dict[str, Any]] = {}
 
-    def update(self, proxy: Optional[Dict[str, Any]], site_sessions: Optional[List[Dict[str, Any]]]) -> None:
+    def update(
+        self,
+        proxy: Optional[Dict[str, Any]],
+        site_sessions: Optional[List[Dict[str, Any]]],
+        vpn: Optional[Dict[str, Any]] = None,
+    ) -> None:
         if isinstance(proxy, dict):
             self.proxy = {
                 "mode": str(proxy.get("mode", "none") or "none"),
                 "url": str(proxy.get("url", "") or ""),
             }
+        if isinstance(vpn, dict):
+            enabled = bool(vpn.get("enabled", False))
+            raw_url = str(vpn.get("proxyUrl") or vpn.get("proxy_url") or "").strip()
+            raw_sites = vpn.get("sites") or []
+            sites = {
+                canonical_site_key(str(s))
+                for s in raw_sites
+                if s and canonical_site_key(str(s))
+            }
+            if enabled and raw_url:
+                if "://" not in raw_url:
+                    raw_url = f"https://{raw_url}"
+                self.vpn = {
+                    "enabled": True,
+                    "proxy_url": raw_url,
+                    "sites": sites,
+                }
+            else:
+                self.vpn = {"enabled": False, "proxy_url": "", "sites": set()}
+        else:
+            self.vpn = {"enabled": False, "proxy_url": "", "sites": set()}
+
         self.sessions_by_key.clear()
         self.sessions_by_host.clear()
         for sess in site_sessions or []:
@@ -48,13 +113,27 @@ class RuntimeConfigStore:
             if host:
                 self.sessions_by_host[host] = sess
 
-    def get_proxy_kwargs(self) -> Dict[str, Any]:
+    def _effective_site_key(self, site_key: str = "", url: str = "") -> str:
+        raw = site_key or _current_site_key.get("") or (site_key_from_url(url) if url else "")
+        return canonical_site_key(raw) if raw else ""
+
+    def is_vpn_site(self, site_key: str = "", url: str = "") -> bool:
+        if not self.vpn.get("enabled") or not self.vpn.get("proxy_url"):
+            return False
+        effective = self._effective_site_key(site_key=site_key, url=url)
+        return bool(effective and effective in self.vpn.get("sites", set()))
+
+    def get_proxy_kwargs(self, site_key: str = "", url: str = "") -> Dict[str, Any]:
+        if self.is_vpn_site(site_key=site_key, url=url):
+            vpn_url = str(self.vpn.get("proxy_url") or "").strip()
+            if vpn_url:
+                return {"proxies": {"http": vpn_url, "https": vpn_url}}
         mode = self.proxy.get("mode", "none")
-        url = (self.proxy.get("url") or "").strip()
-        if mode == "custom" and url:
-            if "://" not in url:
-                url = f"http://{url}"
-            return {"proxies": {"http": url, "https": url}}
+        url_cfg = (self.proxy.get("url") or "").strip()
+        if mode == "custom" and url_cfg:
+            if "://" not in url_cfg:
+                url_cfg = f"http://{url_cfg}"
+            return {"proxies": {"http": url_cfg, "https": url_cfg}}
         return {}
 
     def _host_allows_site_fallback(self, key_l: str, host_l: str) -> bool:
@@ -108,40 +187,203 @@ class RuntimeConfigStore:
 runtime_config = RuntimeConfigStore()
 
 
-class InteractivePool:
-    """Async curl_cffi pool (max_clients=32, timeout=5s) for browse/search/metadata/thumbs."""
+def _is_vpn_transfer_timeout(exc: Exception) -> bool:
+    """Return True for upstream slow/partial transfer timeouts after the proxy tunnel connected."""
+    msg = str(exc)
+    low = msg.lower()
+    is_curl_28 = getattr(exc, "code", None) == 28 or "curl: (28)" in low or "timed out" in low
+    if not is_curl_28:
+        return False
+    if "operation too slow" in low:
+        return True
+    if "bytes received" in low and "with 0 bytes received" not in low:
+        return True
+    return False
 
-    def __init__(self) -> None:
-        self._session: Optional[AsyncSession] = None
+
+class _DualSessionPool:
+    """Base curl_cffi pool keeping direct/user-proxy and VPN sessions strictly isolated."""
+
+    _VPN_CONNECT_ERROR_THRESHOLD = 3
+
+    def __init__(
+        self,
+        *,
+        direct_max_clients: int,
+        vpn_max_clients: int,
+        default_timeout: float,
+        impersonate: Optional[str] = "chrome",
+        default_site_key: str = "",
+    ) -> None:
+        self._direct_max_clients = direct_max_clients
+        self._vpn_max_clients = vpn_max_clients
+        self._default_timeout = default_timeout
+        self._impersonate = impersonate
+        self._default_site_key = default_site_key
+        self._direct_session: Optional[AsyncSession] = None
+        self._vpn_session: Optional[AsyncSession] = None
         self._proxy_snapshot: Dict[str, str] = {}
+        self._vpn_proxy_snapshot: str = ""
+        self._vpn_connect_failures: int = 0
+        self._inflight_counts: Dict[int, int] = {}
+        self._retired_sessions: Dict[int, AsyncSession] = {}
 
-    def get_session(self) -> AsyncSession:
-        if self._session is None:
+    @property
+    def _session(self) -> Optional[AsyncSession]:
+        return self._direct_session
+
+    @_session.setter
+    def _session(self, value: Optional[AsyncSession]) -> None:
+        self._direct_session = value
+
+    def _build_session(self, max_clients: int) -> AsyncSession:
+        kwargs: Dict[str, Any] = {
+            "max_clients": max_clients,
+            "timeout": self._default_timeout,
+            "verify": certifi.where(),
+            "trust_env": False,
+        }
+        if self._impersonate:
+            kwargs["impersonate"] = self._impersonate
+        return AsyncSession(**kwargs)
+
+    def get_session(self, site_key: str = "", url: str = "") -> AsyncSession:
+        effective_site = site_key or self._default_site_key
+        if runtime_config.is_vpn_site(site_key=effective_site, url=url):
+            if self._vpn_session is None:
+                self._vpn_proxy_snapshot = str(runtime_config.vpn.get("proxy_url") or "")
+                self._vpn_session = self._build_session(self._vpn_max_clients)
+            return self._vpn_session
+        if self._direct_session is None:
             self._proxy_snapshot = dict(runtime_config.proxy)
-            self._session = AsyncSession(
-                impersonate="chrome",
-                max_clients=32,
-                timeout=5,
-                verify=certifi.where(),
-                trust_env=False,
-            )
-        return self._session
+            self._direct_session = self._build_session(self._direct_max_clients)
+        return self._direct_session
 
-    async def _ensure_session(self) -> AsyncSession:
+    async def _ensure_session(self, site_key: str = "", url: str = "") -> Tuple[AsyncSession, bool]:
+        effective_site = site_key or self._default_site_key
+        use_vpn = runtime_config.is_vpn_site(site_key=effective_site, url=url)
+        if use_vpn:
+            current_vpn_url = str(runtime_config.vpn.get("proxy_url") or "")
+            if self._vpn_session is not None and current_vpn_url != self._vpn_proxy_snapshot:
+                await self.reset_vpn()
+            return self.get_session(site_key=effective_site, url=url), True
         current_proxy = dict(runtime_config.proxy)
-        if self._session is not None and current_proxy != self._proxy_snapshot:
-            await self.reset()
-        return self.get_session()
+        if self._direct_session is not None and current_proxy != self._proxy_snapshot:
+            await self.reset_direct()
+        return self.get_session(site_key=effective_site, url=url), False
+
+    async def _retire_session(self, old: Optional[AsyncSession]) -> None:
+        if old is None:
+            return
+        sid = id(old)
+        if self._inflight_counts.get(sid, 0) > 0:
+            self._retired_sessions[sid] = old
+            return
+        try:
+            await old.close()
+        except Exception:
+            pass
+
+    async def reset_direct(self) -> None:
+        if self._direct_session is not None:
+            old = self._direct_session
+            self._direct_session = None
+            self._proxy_snapshot = {}
+            await self._retire_session(old)
+
+    async def reset_vpn(self) -> None:
+        self._vpn_connect_failures = 0
+        if self._vpn_session is not None:
+            old = self._vpn_session
+            self._vpn_session = None
+            self._vpn_proxy_snapshot = ""
+            await self._retire_session(old)
 
     async def reset(self) -> None:
-        if self._session is not None:
-            old = self._session
-            self._session = None
-            self._proxy_snapshot = {}
+        await self.reset_direct()
+        await self.reset_vpn()
+
+    async def close(self) -> None:
+        await self.reset()
+        for sid, old in list(self._retired_sessions.items()):
+            self._retired_sessions.pop(sid, None)
             try:
                 await old.close()
             except Exception:
                 pass
+
+    async def _execute(self, method: str, url: str, **req_kwargs: Any) -> Any:
+        effective_site = self._default_site_key
+        session, use_vpn = await self._ensure_session(site_key=effective_site, url=url)
+        proxy_kwargs = runtime_config.get_proxy_kwargs(site_key=effective_site, url=url)
+        call_kwargs: Dict[str, Any] = {**req_kwargs, **proxy_kwargs}
+        sid = id(session)
+        self._inflight_counts[sid] = self._inflight_counts.get(sid, 0) + 1
+        try:
+            try:
+                resp = await getattr(session, method)(url, **call_kwargs)
+            except Exception as exc:
+                if use_vpn and session is self._vpn_session and sid not in self._retired_sessions:
+                    msg = str(exc)
+                    target_host = urlsplit(url).netloc or url
+                    site_label = effective_site or _current_site_key.get()
+                    if "407" in msg:
+                        self._vpn_connect_failures = 0
+                        print(
+                            f"[vpn] HTTP 407 exception on {method.upper()} {target_host}: {msg}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                        await emit_vpn_proxy_error(407, msg or "Proxy authentication required (HTTP 407)")
+                    elif _is_vpn_transfer_timeout(exc):
+                        print(
+                            f"[vpn] upstream transfer timeout (proxy alive) on {method.upper()} {target_host} "
+                            f"site={site_label}: {msg}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                    else:
+                        self._vpn_connect_failures += 1
+                        print(
+                            f"[vpn] proxy request error ({self._vpn_connect_failures}/{self._VPN_CONNECT_ERROR_THRESHOLD}) "
+                            f"on {method.upper()} {target_host} site={site_label}: {msg}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                        if self._vpn_connect_failures >= self._VPN_CONNECT_ERROR_THRESHOLD:
+                            self._vpn_connect_failures = 0
+                            await emit_vpn_proxy_error(0, msg or "VPN proxy connection failed")
+                raise
+            if use_vpn and session is self._vpn_session:
+                self._vpn_connect_failures = 0
+                if getattr(resp, "status_code", 0) == 407:
+                    target_host = urlsplit(url).netloc or url
+                    print(
+                        f"[vpn] HTTP 407 response on {method.upper()} {target_host} site={effective_site or _current_site_key.get()}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    await emit_vpn_proxy_error(407, "Proxy authentication required (HTTP 407)")
+            return resp
+        finally:
+            remaining = self._inflight_counts.get(sid, 1) - 1
+            if remaining <= 0:
+                self._inflight_counts.pop(sid, None)
+                retired = self._retired_sessions.pop(sid, None)
+                if retired is not None:
+                    try:
+                        await retired.close()
+                    except Exception:
+                        pass
+            else:
+                self._inflight_counts[sid] = remaining
+
+
+class InteractivePool(_DualSessionPool):
+    """Async curl_cffi pool (direct=32, vpn=16, timeout=5s) for browse/search/metadata/thumbs."""
+
+    def __init__(self) -> None:
+        super().__init__(direct_max_clients=32, vpn_max_clients=16, default_timeout=5.0)
 
     async def get(
         self,
@@ -154,12 +396,10 @@ class InteractivePool:
         stream: bool = False,
         http_version: Optional[Any] = None,
     ) -> Any:
-        session = await self._ensure_session()
         kwargs: Dict[str, Any] = {
             "timeout": timeout,
             "allow_redirects": allow_redirects,
             "stream": stream,
-            **runtime_config.get_proxy_kwargs(),
         }
         if headers:
             kwargs["headers"] = headers
@@ -167,7 +407,7 @@ class InteractivePool:
             kwargs["cookies"] = cookies
         if http_version is not None:
             kwargs["http_version"] = http_version
-        return await session.get(url, **kwargs)
+        return await self._execute("get", url, **kwargs)
 
     async def post(
         self,
@@ -181,11 +421,9 @@ class InteractivePool:
         allow_redirects: bool = True,
         http_version: Optional[Any] = None,
     ) -> Any:
-        session = await self._ensure_session()
         kwargs: Dict[str, Any] = {
             "timeout": timeout,
             "allow_redirects": allow_redirects,
-            **runtime_config.get_proxy_kwargs(),
         }
         if data is not None:
             kwargs["data"] = data
@@ -197,51 +435,19 @@ class InteractivePool:
             kwargs["cookies"] = cookies
         if http_version is not None:
             kwargs["http_version"] = http_version
-        return await session.post(url, **kwargs)
-
-    async def close(self) -> None:
-        await self.reset()
+        return await self._execute("post", url, **kwargs)
 
 
 interactive_pool = InteractivePool()
 
 
-class BulkPool:
-    """Async curl_cffi pool (max_clients=96, timeout=20s) for bulk downloads only.
-    Combined with InteractivePool (32) + aiohttp server sockets, stays well below Windows FD_SETSIZE=512.
+class BulkPool(_DualSessionPool):
+    """Async curl_cffi pool (direct=96, vpn=48, timeout=20s) for bulk downloads only.
+    Combined with InteractivePool (32/16) + aiohttp server sockets, stays well below Windows FD_SETSIZE=512.
     """
 
     def __init__(self) -> None:
-        self._session: Optional[AsyncSession] = None
-        self._proxy_snapshot: Dict[str, str] = {}
-
-    def get_session(self) -> AsyncSession:
-        if self._session is None:
-            self._proxy_snapshot = dict(runtime_config.proxy)
-            self._session = AsyncSession(
-                impersonate="chrome",
-                max_clients=96,
-                timeout=20,
-                verify=certifi.where(),
-                trust_env=False,
-            )
-        return self._session
-
-    async def _ensure_session(self) -> AsyncSession:
-        current_proxy = dict(runtime_config.proxy)
-        if self._session is not None and current_proxy != self._proxy_snapshot:
-            await self.reset()
-        return self.get_session()
-
-    async def reset(self) -> None:
-        if self._session is not None:
-            old = self._session
-            self._session = None
-            self._proxy_snapshot = {}
-            try:
-                await old.close()
-            except Exception:
-                pass
+        super().__init__(direct_max_clients=96, vpn_max_clients=48, default_timeout=20.0)
 
     async def get(
         self,
@@ -253,18 +459,16 @@ class BulkPool:
         allow_redirects: bool = True,
         stream: bool = False,
     ) -> Any:
-        session = await self._ensure_session()
         kwargs: Dict[str, Any] = {
             "timeout": timeout,
             "allow_redirects": allow_redirects,
             "stream": stream,
-            **runtime_config.get_proxy_kwargs(),
         }
         if headers:
             kwargs["headers"] = headers
         if cookies:
             kwargs["cookies"] = cookies
-        return await session.get(url, **kwargs)
+        return await self._execute("get", url, **kwargs)
 
     async def head(
         self,
@@ -275,20 +479,15 @@ class BulkPool:
         timeout: float = 15.0,
         allow_redirects: bool = True,
     ) -> Any:
-        session = await self._ensure_session()
         kwargs: Dict[str, Any] = {
             "timeout": timeout,
             "allow_redirects": allow_redirects,
-            **runtime_config.get_proxy_kwargs(),
         }
         if headers:
             kwargs["headers"] = headers
         if cookies:
             kwargs["cookies"] = cookies
-        return await session.head(url, **kwargs)
-
-    async def close(self) -> None:
-        await self.reset()
+        return await self._execute("head", url, **kwargs)
 
 
 bulk_pool = BulkPool()

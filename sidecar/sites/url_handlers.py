@@ -2,6 +2,7 @@ import ast
 import html
 import json
 import re
+import sys
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urljoin, urlsplit
 
@@ -655,19 +656,42 @@ async def _resolve_aylo_site(
     fetch_url = normalize_url_host(url, site_key)
 
     def _validate(resp: Any) -> bool:
-        if getattr(resp, "status_code", 0) != 200 or is_cf_interstitial(resp):
+        status = getattr(resp, "status_code", 0)
+        if status != 200 or is_cf_interstitial(resp):
+            print(
+                f"[aylo] {site_key} watch rejected: status={status} url={getattr(resp, 'url', fetch_url)}",
+                file=sys.stderr,
+                flush=True,
+            )
             return False
         text = getattr(resp, "text", "") or ""
         if site_key == "pornhub" and _is_pornhub_age_gate(text):
+            print(
+                f"[aylo] {site_key} watch hit age gate: url={getattr(resp, 'url', fetch_url)}",
+                file=sys.stderr,
+                flush=True,
+            )
             return False
-        return "mediaDefinition" in text or "mediaDefinitions" in text
+        has_media = "mediaDefinition" in text or "mediaDefinitions" in text
+        if not has_media:
+            title_m = re.search(r"<title[^>]*>(.*?)</title>", text, re.I | re.S)
+            page_title = _clean_text(title_m.group(1)) if title_m else ""
+            print(
+                f"[aylo] {site_key} watch missing mediaDefinition: url={getattr(resp, 'url', fetch_url)} "
+                f"len={len(text)} title={page_title!r}",
+                file=sys.stderr,
+                flush=True,
+            )
+        return has_media
 
+    is_vpn = runtime_config.is_vpn_site(site_key)
     cookies_factory = (lambda _h: {"accessAgeDisclaimerPH": "1"}) if site_key == "pornhub" else None
     resp, host, reason = await fetch_with_mirrors(
         fetch_url,
         site_key,
         _validate,
-        timeout=20.0,
+        timeout=20.0 if is_vpn else 8.0,
+        max_retries_per_host=2 if is_vpn else 1,
         headers_factory=lambda h: {
             "Referer": f"https://{h}/",
             "Accept-Language": "en-US,en;q=0.9",
@@ -842,12 +866,11 @@ async def _resolve_hentaimama(url: str, resolution_pref: str) -> Dict[str, Any]:
             embed_urls.append(urljoin(base, src))
 
     if post_id:
-        session = interactive_pool.get_session()
         ajax_url = f"{base}/wp-admin/admin-ajax.php"
         for opt in option_nums:
             try:
                 async with host_limiter.acquire(ajax_url, site_key="hentaimama"):
-                    ajax_resp = await session.post(
+                    ajax_resp = await interactive_pool.post(
                         ajax_url,
                         data={"action": "get_player_contents", "a": post_id, "i": opt},
                         headers={
@@ -2479,8 +2502,7 @@ async def _resolve_xjishi(url: str) -> Dict[str, Any]:
     if not m:
         raise ValueError(f"Invalid XJISHI URL: {url}")
     vid = m.group(1)
-    session = interactive_pool.get_session()
-    resp = await session.post(
+    resp = await interactive_pool.post(
         f"https://forum.xjishi.site/sixvideo/video/relatePage?id={vid}",
         json={"id": vid},
         headers={"User-Agent": DEFAULT_USER_AGENT, "Referer": url},

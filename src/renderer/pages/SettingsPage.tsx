@@ -7,9 +7,12 @@ import {
   ChevronRight,
   Download,
   ExternalLink,
+  FileText,
   FolderOpen,
   RefreshCw,
   Save,
+  Shield,
+  X,
 } from 'lucide-react';
 import {
   DEFAULT_DISABLED_CATEGORIES,
@@ -20,10 +23,13 @@ import {
   type SiteCategory,
   type SiteInfo,
   type UpdateCheckResult,
+  type VpnLocation,
+  type VpnState,
 } from '../../shared/ipc';
 import type { NavTab } from '../components/Sidebar';
 import { Select } from '../components/ui/Select';
 import { Switch } from '../components/ui/Switch';
+import { buildVpnSelectOptions, getLocationCode } from '../utils/vpn';
 
 const SITE_CATEGORY_GROUPS: Array<{ key: SiteCategory; label: string }> = [
   { key: 'jav', label: 'Jav' },
@@ -73,6 +79,10 @@ interface SettingsPageProps {
   pendingNavTab: NavTab | null;
   onCancelPendingNav: () => void;
   onConfirmLeave: (targetTab: NavTab) => void;
+  vpnState?: VpnState | null;
+  onDisconnectVpnSite?: (siteKey: string) => void | Promise<void>;
+  onDisconnectAllVpn?: () => void | Promise<void>;
+  onSwitchVpnRegion?: (region: string) => void | Promise<void>;
 }
 
 export function SettingsPage({
@@ -80,6 +90,10 @@ export function SettingsPage({
   pendingNavTab,
   onCancelPendingNav,
   onConfirmLeave,
+  vpnState,
+  onDisconnectVpnSite,
+  onDisconnectAllVpn,
+  onSwitchVpnRegion,
 }: SettingsPageProps): React.ReactElement {
   const queryClient = useQueryClient();
   const [form, setForm] = useState<AppSettings | null>(null);
@@ -92,6 +106,8 @@ export function SettingsPage({
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
   const [expandedSections, setExpandedSections] = useState<Set<SiteCategory>>(() => new Set());
+  const [vpnLocations, setVpnLocations] = useState<VpnLocation[]>(() => vpnState?.locations ?? []);
+  const [vpnBusy, setVpnBusy] = useState(false);
 
   const sitesQuery = useQuery({
     queryKey: ['sites'],
@@ -105,6 +121,30 @@ export function SettingsPage({
     });
     void window.api.getAppVersion().then((v) => setAppVersion(v));
   }, []);
+
+  useEffect(() => {
+    if (vpnState?.locations && vpnState.locations.length > 0) {
+      setVpnLocations(vpnState.locations);
+    }
+  }, [vpnState?.locations]);
+
+  useEffect(() => {
+    if (!vpnState || vpnState.sites.length === 0) return;
+    let cancelled = false;
+    void window.api
+      .getVpnLocations()
+      .then((locs) => {
+        if (!cancelled && Array.isArray(locs) && locs.length > 0) {
+          setVpnLocations(locs);
+        }
+      })
+      .catch(() => {
+        // Keep seeded locations
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [vpnState?.sites.length]);
 
   const isDirty = useMemo(() => {
     if (!form || !savedForm) return false;
@@ -506,6 +546,170 @@ export function SettingsPage({
                       }}
                     />
                   </label>
+                </div>
+
+                <div
+                  className="card-inset"
+                  style={{
+                    marginTop: 4,
+                    padding: '12px 14px',
+                    borderRadius: 12,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 10,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <Shield size={14} style={{ color: 'var(--text-secondary)' }} />
+                      <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
+                        On-Demand Site VPN
+                      </span>
+                      <span
+                        className={`pill-base ${
+                          vpnState?.status === 'connected'
+                            ? 'pill-success'
+                            : vpnState?.status === 'connecting'
+                              ? 'pill-warning'
+                              : vpnState?.status === 'error'
+                                ? 'pill-error'
+                                : 'pill-light'
+                        }`}
+                        style={{ fontSize: 11.5 }}
+                      >
+                        {vpnState?.status === 'connected'
+                          ? `Connected · ${getLocationCode(vpnState.region, vpnLocations)} (${vpnState.locationName})${
+                              typeof vpnState.latencyMs === 'number' ? ` · ${vpnState.latencyMs}ms` : ''
+                            }`
+                          : vpnState?.status === 'connecting'
+                            ? 'Connecting…'
+                            : vpnState?.status === 'error'
+                              ? 'Error'
+                              : 'Direct (Inactive)'}
+                      </span>
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        onClick={() => void window.api.openVpnLog()}
+                        className="btn-base btn-outline"
+                        style={{ height: 30, padding: '0 10px', fontSize: 12, borderRadius: 9999 }}
+                        title="Open VPN diagnostic log file"
+                      >
+                        <FileText size={12} />
+                        <span>View Log</span>
+                      </button>
+                      {vpnState && vpnState.sites.length > 0 && vpnState.status !== 'disconnected' && (
+                        <button
+                          type="button"
+                          disabled={vpnBusy || vpnState.status === 'connecting'}
+                          onClick={() => {
+                            setVpnBusy(true);
+                            Promise.resolve(onDisconnectAllVpn?.()).finally(() => setVpnBusy(false));
+                          }}
+                          className="btn-base btn-outline"
+                          style={{ height: 30, padding: '0 12px', fontSize: 12, borderRadius: 9999 }}
+                        >
+                          Disconnect All
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {vpnState && vpnState.sites.length > 0 ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 10,
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        <span style={{ fontSize: 12, color: 'var(--text-secondary)', fontWeight: 500 }}>
+                          Region
+                        </span>
+                        <div style={{ minWidth: 220 }}>
+                          <Select
+                            ariaLabel="Active VPN Region"
+                            height={34}
+                            value={vpnState.region}
+                            options={buildVpnSelectOptions(vpnLocations, vpnState.region)}
+                            onChange={(nextRegion) => {
+                              if (nextRegion === vpnState.region || vpnBusy) return;
+                              setVpnBusy(true);
+                              Promise.resolve(onSwitchVpnRegion?.(nextRegion)).finally(() =>
+                                setVpnBusy(false)
+                              );
+                            }}
+                          />
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: 12, color: 'var(--text-secondary)', marginRight: 2 }}>
+                          Tunneled sites:
+                        </span>
+                        {vpnState.sites.map((siteKey) => {
+                          const siteName =
+                            (sitesQuery.data ?? []).find((s) => s.key === siteKey)?.name ?? siteKey;
+                          return (
+                            <button
+                              key={siteKey}
+                              type="button"
+                              disabled={vpnBusy}
+                              title={`Turn off VPN for ${siteName}`}
+                              onClick={() => {
+                                setVpnBusy(true);
+                                Promise.resolve(onDisconnectVpnSite?.(siteKey)).finally(() =>
+                                  setVpnBusy(false)
+                                );
+                              }}
+                              className="pill-base pill-info"
+                              style={{
+                                border: 'none',
+                                cursor: vpnBusy ? 'wait' : 'pointer',
+                                padding: '4px 10px',
+                                fontSize: 11.5,
+                                fontWeight: 600,
+                              }}
+                            >
+                              <span>{siteName}</span>
+                              <X size={11} />
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                      Inactive by default. Harbour prompts you to enable per-site VPN routing only
+                      when a platform appears blocked on your network.
+                    </div>
+                  )}
+
+                  {vpnState?.lastError && (
+                    <div
+                      className="pill-base pill-error"
+                      style={{
+                        borderRadius: 10,
+                        padding: '6px 10px',
+                        fontSize: 11.5,
+                        whiteSpace: 'normal',
+                      }}
+                    >
+                      {vpnState.lastError}
+                    </div>
+                  )}
                 </div>
               </section>
 

@@ -366,6 +366,20 @@ select,
   }
 }
 
+@keyframes harbour-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spin,
+.animate-spin {
+  animation: harbour-spin 0.9s linear infinite;
+}
+
 .splash-overlay {
   background-color: rgba(238, 242, 248, 0.94);
   color: var(--text-primary);

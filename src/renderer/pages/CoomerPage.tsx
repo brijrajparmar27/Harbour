@@ -36,6 +36,7 @@ import { WindowsBootSpinner } from '../components/WindowsBootSpinner';
 import { useShallow } from 'zustand/react/shallow';
 import type { JobTelemetry } from '../../shared/ws-protocol';
 import { useTelemetryStore } from '../stores/telemetry-store';
+import { useAutoVpnPrompt, type VpnPromptRequest } from '../utils/vpn';
 
 type CoomerViewMode = 'landing' | 'creator' | 'post';
 type LandingSectionMode = 'all' | 'creators' | 'posts';
@@ -81,6 +82,8 @@ interface CoomerPageProps {
     nonce: number;
   } | null;
   onExternalBack?: () => void;
+  vpnSites?: string[];
+  onPromptVpn?: (req: VpnPromptRequest) => void;
 }
 
 const MEDIA_TIMEOUT_MS = 22_000;
@@ -895,6 +898,8 @@ export function CoomerPage({
   statusBanner,
   externalTarget,
   onExternalBack,
+  vpnSites = [],
+  onPromptVpn,
 }: CoomerPageProps): React.ReactElement {
   const queryClient = useQueryClient();
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -1035,6 +1040,33 @@ export function CoomerPage({
       !isVerifying &&
       viewMode === 'creator' &&
       Boolean(selectedCreator),
+  });
+
+  useAutoVpnPrompt({
+    enabled: isActive && !isVerifying && viewMode === 'landing' && recentPostsQuery.isError,
+    error: recentPostsQuery.error,
+    errorSignature: `coomer-posts|${debouncedQuery}|${postsPage}|${recentPostsQuery.errorUpdatedAt}`,
+    siteKey: 'coomer',
+    siteName: 'Coomer',
+    vpnSites,
+    onPromptVpn,
+    onRetry: () => {
+      void creatorsQuery.refetch();
+      void recentPostsQuery.refetch();
+    },
+  });
+
+  useAutoVpnPrompt({
+    enabled: isActive && !isVerifying && viewMode === 'creator' && creatorPostsQuery.isError,
+    error: creatorPostsQuery.error,
+    errorSignature: `coomer-creator|${selectedCreator?.service ?? ''}|${selectedCreator?.user ?? ''}|${creatorDebouncedSearch}|${creatorPostsPage}|${creatorPostsQuery.errorUpdatedAt}`,
+    siteKey: 'coomer',
+    siteName: 'Coomer',
+    vpnSites,
+    onPromptVpn,
+    onRetry: () => {
+      void creatorPostsQuery.refetch();
+    },
   });
 
   const teardownVideoElement = useCallback(() => {
@@ -1418,11 +1450,17 @@ export function CoomerPage({
             <button
               type="button"
               title="Refresh"
+              disabled={creatorsQuery.isFetching || recentPostsQuery.isFetching}
               onClick={handleRefresh}
               className="btn-base btn-outline"
               style={{ width: 40, height: 40, padding: 0, borderRadius: 9999, flexShrink: 0 }}
             >
-              <RefreshCw size={15} />
+              <RefreshCw
+                size={15}
+                className={
+                  creatorsQuery.isFetching || recentPostsQuery.isFetching ? 'spin' : undefined
+                }
+              />
             </button>
           </form>
 
@@ -1670,11 +1708,15 @@ export function CoomerPage({
               <button
                 type="button"
                 title="Refresh profile"
+                disabled={creatorPostsQuery.isFetching}
                 onClick={handleRefresh}
                 className="btn-base btn-outline"
                 style={{ width: 34, height: 34, padding: 0, borderRadius: 9999 }}
               >
-                <RefreshCw size={14} />
+                <RefreshCw
+                  size={14}
+                  className={creatorPostsQuery.isFetching ? 'spin' : undefined}
+                />
               </button>
             </div>
           </div>

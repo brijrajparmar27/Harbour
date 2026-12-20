@@ -22,6 +22,8 @@ import type {
   SiteProbeResult,
   TelemetryBatch,
   UpdateCheckResult,
+  VpnLocation,
+  VpnState,
 } from '../shared/ipc';
 
 export interface BookmarkTogglePayload {
@@ -204,6 +206,26 @@ const api = {
     };
     ipcRenderer.on('downloads:batchChanged', listener);
     return () => ipcRenderer.removeListener('downloads:batchChanged', listener);
+  },
+
+  getVpnState: (): Promise<VpnState> => ipcRenderer.invoke('vpn:getState'),
+  getVpnLocations: (args?: { forceRefresh?: boolean }): Promise<VpnLocation[]> =>
+    ipcRenderer.invoke('vpn:getLocations', args),
+  connectVpnSite: (args: { siteKey: string; region?: string }): Promise<VpnState> =>
+    ipcRenderer.invoke('vpn:connectSite', args),
+  connectVpnSites: (args: { siteKeys: string[]; region?: string }): Promise<VpnState> =>
+    ipcRenderer.invoke('vpn:connectSites', args),
+  disconnectVpnSite: (args: { siteKey: string }): Promise<VpnState> =>
+    ipcRenderer.invoke('vpn:disconnectSite', args),
+  disconnectAllVpn: (): Promise<VpnState> => ipcRenderer.invoke('vpn:disconnectAll'),
+  openVpnLog: (): Promise<{ ok: boolean; path?: string; error?: string }> =>
+    ipcRenderer.invoke('vpn:openLog'),
+  onVpnStateChanged: (callback: (state: VpnState) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, state: VpnState) => {
+      callback(state);
+    };
+    ipcRenderer.on('vpn:stateChanged', listener);
+    return () => ipcRenderer.removeListener('vpn:stateChanged', listener);
   },
 };
 

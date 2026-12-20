@@ -44,6 +44,15 @@ class MirrorsBlockedError(Exception):
         super().__init__(f"All mirrors blocked for {url}")
 
 
+class GeoBlockedError(MirrorsBlockedError):
+    """Raised when reachable mirrors explicitly reject access due to regional/geo restrictions."""
+
+    def __init__(self, url: str, host: str = "") -> None:
+        self.url = url
+        self.host = host or urlsplit(url).netloc
+        Exception.__init__(self, f"Geo-blocked or restricted in your region for {url}")
+
+
 class CfChallengeRequiredError(Exception):
     def __init__(self, host: str, url: str = "") -> None:
         self.host = host
@@ -96,6 +105,75 @@ def normalize_url_host(url: str, site_key: str = "") -> str:
     ):
         return swap_host(raw, mirrors[0])
     return raw
+
+
+_GEO_BLOCK_PHRASES: Tuple[bytes, ...] = (
+    b"not available in your country",
+    b"not available in your region",
+    b"unavailable in your country",
+    b"unavailable in your region",
+    b"service is unavailable in your region",
+    b"service is not available in your region",
+    b"service is not available in your country",
+    b"blocked in your country",
+    b"blocked in your region",
+    b"access from your country is restricted",
+    b"access from your region is restricted",
+    b"restricted in your country",
+    b"restricted in your region",
+    b"geo-blocked",
+    b"geoblocked",
+    b"this website is not available in your",
+    b"this site is not available in your",
+    b"content is not available in your country",
+    b"content is not available in your region",
+)
+
+
+def _has_cf_challenge_markers(resp: Any) -> bool:
+    headers = getattr(resp, "headers", {}) or {}
+    cf_mitigated = headers.get("cf-mitigated")
+    if cf_mitigated is None and isinstance(headers, dict):
+        for k, v in headers.items():
+            if str(k).lower() == "cf-mitigated":
+                cf_mitigated = v
+                break
+    if "challenge" in str(cf_mitigated or "").lower():
+        return True
+    content = getattr(resp, "content", b"") or b""
+    if not content:
+        text = getattr(resp, "text", "") or ""
+        if isinstance(text, str) and text:
+            content = text.encode("utf-8", "ignore")
+    head = content[:8192].lower()
+    return (
+        b"just a moment" in head
+        or b"cf-browser-verification" in head
+        or b"cf_chl_" in head
+    )
+
+
+def is_geo_blocked_response(resp: Any) -> bool:
+    """Return True for HTTP 451 or non-CF 403/200 landing pages with explicit geo-block notices."""
+    if _has_cf_challenge_markers(resp):
+        return False
+    status = getattr(resp, "status_code", 0)
+    if status == 451:
+        return True
+    if status not in (200, 403):
+        return False
+    content = getattr(resp, "content", b"") or b""
+    if not content:
+        text = getattr(resp, "text", "") or ""
+        if isinstance(text, str) and text:
+            content = text.encode("utf-8", "ignore")
+    if not content:
+        return False
+    # Guard against false positives on full catalog 200 pages that happen to mention a phrase in a title.
+    if status == 200 and len(content) > 200_000:
+        return False
+    head = content[:65536].lower()
+    return any(phrase in head for phrase in _GEO_BLOCK_PHRASES)
 
 
 def is_cf_interstitial(resp: Any) -> bool:
@@ -169,6 +247,7 @@ async def fetch_with_mirrors(
 
     saw_real = False
     cf_hosts: List[str] = []
+    geo_blocked_hosts: List[str] = []
 
     for host in order:
         target = swap_host(url, host)
@@ -212,6 +291,9 @@ async def fetch_with_mirrors(
                 host_limiter.record_throttle(target, status, site_key=site_key)
             elif status and status < 400:
                 host_limiter.record_success(target, site_key=site_key)
+            if is_geo_blocked_response(r):
+                resp = r
+                break
             if is_cf_interstitial(r):
                 if host not in cf_hosts:
                     cf_hosts.append(host)
@@ -221,6 +303,10 @@ async def fetch_with_mirrors(
             break
 
         if resp is None:
+            continue
+        if is_geo_blocked_response(resp):
+            if host not in geo_blocked_hosts:
+                geo_blocked_hosts.append(host)
             continue
         if is_cf_interstitial(resp):
             if host not in cf_hosts:
@@ -248,6 +334,12 @@ async def fetch_with_mirrors(
     if not saw_real and cf_hosts:
         primary_cf_host = mirrors[0] if mirrors and mirrors[0] in cf_hosts else cf_hosts[0]
         raise CfChallengeRequiredError(primary_cf_host, url)
+
+    if not saw_real and geo_blocked_hosts:
+        primary_geo_host = (
+            mirrors[0] if mirrors and mirrors[0] in geo_blocked_hosts else geo_blocked_hosts[0]
+        )
+        raise GeoBlockedError(url, primary_geo_host)
 
     return None, None, ("empty" if saw_real else "blocked")
 

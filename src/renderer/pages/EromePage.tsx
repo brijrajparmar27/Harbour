@@ -31,6 +31,7 @@ import { WindowsBootSpinner } from '../components/WindowsBootSpinner';
 import { useShallow } from 'zustand/react/shallow';
 import type { JobTelemetry } from '../../shared/ws-protocol';
 import { useTelemetryStore } from '../stores/telemetry-store';
+import { isVpnBlockError, useAutoVpnPrompt, type VpnPromptRequest } from '../utils/vpn';
 
 type EromeViewMode = 'feed' | 'album' | 'bulk';
 type AlbumLayoutMode = 'list' | 'grid';
@@ -53,6 +54,8 @@ interface EromePageProps {
   statusBanner?: React.ReactNode;
   externalTarget?: { kind: 'album' | 'profile'; url: string; nonce: number } | null;
   onExternalBack?: () => void;
+  vpnSites?: string[];
+  onPromptVpn?: (req: VpnPromptRequest) => void;
 }
 
 function parseAlbumUrlsInput(raw: string): { valid: string[]; invalid: string[] } {
@@ -689,6 +692,8 @@ export function EromePage({
   statusBanner,
   externalTarget,
   onExternalBack,
+  vpnSites = [],
+  onPromptVpn,
 }: EromePageProps): React.ReactElement {
   const queryClient = useQueryClient();
   const feedScrollRef = useRef<HTMLDivElement | null>(null);
@@ -771,6 +776,19 @@ export function EromePage({
   const activeFeedQuery = isSearching ? searchQuery : feedQuery;
   const feedItems = activeFeedQuery.data?.items ?? [];
   const hasMore = activeFeedQuery.data?.has_more ?? false;
+
+  useAutoVpnPrompt({
+    enabled: isActive && !isVerifying && viewMode === 'feed' && activeFeedQuery.isError,
+    error: activeFeedQuery.error,
+    errorSignature: `erome|${feedUrl}|${debouncedQuery}|${page}|${activeFeedQuery.errorUpdatedAt}`,
+    siteKey: 'erome',
+    siteName: 'Erome',
+    vpnSites,
+    onPromptVpn,
+    onRetry: () => {
+      void activeFeedQuery.refetch();
+    },
+  });
 
   const teardownVideoElement = useCallback(() => {
     const el = videoRef.current;
@@ -913,6 +931,13 @@ export function EromePage({
         setActiveAlbum(fetched);
         setFilter('all');
       } catch (err) {
+        if (isVpnBlockError(err) && onPromptVpn && !vpnSites.includes('erome')) {
+          onPromptVpn({
+            siteKey: 'erome',
+            siteName: 'Erome',
+            onRetry: () => openAlbum(trimmed, fromView),
+          });
+        }
         setAlbumError(err instanceof Error ? err.message : String(err));
         setActiveAlbum(null);
       } finally {
@@ -1006,10 +1031,13 @@ export function EromePage({
     if (isSearching) {
       void queryClient.invalidateQueries({ queryKey: ['erome-search'] });
     } else {
-      void queryClient.fetchQuery({
-        queryKey: ['erome-browse', feedUrl, page],
-        queryFn: () => window.api.eromeBrowse({ url: feedUrl, page, forceRefresh: true }),
-      });
+      void queryClient
+        .fetchQuery({
+          queryKey: ['erome-browse', feedUrl, page],
+          queryFn: () => window.api.eromeBrowse({ url: feedUrl, page, forceRefresh: true }),
+          staleTime: 0,
+        })
+        .catch(() => {});
     }
   };
 
@@ -1249,11 +1277,15 @@ export function EromePage({
             <button
               type="button"
               title="Refresh"
+              disabled={activeFeedQuery.isFetching}
               onClick={handleRefreshFeed}
               className="btn-base btn-outline"
               style={{ width: 40, height: 40, padding: 0, borderRadius: 9999, flexShrink: 0 }}
             >
-              <RefreshCw size={15} />
+              <RefreshCw
+                size={15}
+                className={activeFeedQuery.isFetching ? 'spin' : undefined}
+              />
             </button>
           </form>
 

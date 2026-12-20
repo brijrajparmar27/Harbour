@@ -5,11 +5,9 @@ from typing import Any, Dict, List, Optional, Set, Tuple, Union
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 from bs4 import BeautifulSoup
-import certifi
-from curl_cffi.requests import AsyncSession
 
 from cpu_pool import run_cpu
-from http_pools import DEFAULT_USER_AGENT, runtime_config
+from http_pools import DEFAULT_USER_AGENT, _DualSessionPool, runtime_config
 from sites.crawler_utils import (
     CfChallengeRequiredError,
     is_cf_interstitial,
@@ -74,12 +72,17 @@ def _is_erome_interstitial(resp: Any) -> bool:
     return b"<title>please wait a few moments</title>" in head
 
 
-class _EromeHtmlPool:
-    """Dedicated plain-TLS AsyncSession for www.erome.com HTML pages (avoids Chrome-JA3 resets)."""
+class _EromeHtmlPool(_DualSessionPool):
+    """Dedicated plain-TLS AsyncSession pool for www.erome.com HTML pages (avoids Chrome-JA3 resets)."""
 
     def __init__(self) -> None:
-        self._session: Optional[AsyncSession] = None
-        self._proxy_snapshot: Dict[str, str] = {}
+        super().__init__(
+            direct_max_clients=16,
+            vpn_max_clients=8,
+            default_timeout=15.0,
+            impersonate=None,
+            default_site_key=SITE_KEY,
+        )
 
     async def get(
         self,
@@ -89,42 +92,15 @@ class _EromeHtmlPool:
         cookies: Optional[Dict[str, str]] = None,
         timeout: float = 15.0,
     ) -> Any:
-        current_proxy = dict(runtime_config.proxy)
-        if self._session is not None and current_proxy != self._proxy_snapshot:
-            old = self._session
-            self._session = None
-            try:
-                await old.close()
-            except Exception:
-                pass
-
-        if self._session is None:
-            self._proxy_snapshot = current_proxy
-            self._session = AsyncSession(
-                max_clients=16,
-                timeout=15,
-                verify=certifi.where(),
-            )
-
         kwargs: Dict[str, Any] = {
             "timeout": timeout,
             "allow_redirects": True,
-            **runtime_config.get_proxy_kwargs(),
         }
         if headers:
             kwargs["headers"] = headers
         if cookies:
             kwargs["cookies"] = cookies
-        return await self._session.get(url, **kwargs)
-
-    async def close(self) -> None:
-        if self._session is not None:
-            old = self._session
-            self._session = None
-            try:
-                await old.close()
-            except Exception:
-                pass
+        return await self._execute("get", url, **kwargs)
 
 
 _erome_html_pool = _EromeHtmlPool()

@@ -1,11 +1,20 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Hls from 'hls.js';
-import { ArrowLeft, Bookmark, Download, ExternalLink, Loader2 } from 'lucide-react';
-import type { PreviewSessionInfo, VideoCard } from '../../shared/ipc';
+import { ArrowLeft, Bookmark, Download, ExternalLink, Globe, Loader2 } from 'lucide-react';
+import type { PreviewSessionInfo, SiteInfo, VideoCard } from '../../shared/ipc';
+import {
+  isVpnBlockError,
+  resolveSiteInfo,
+  useAutoVpnPrompt,
+  type VpnPromptRequest,
+} from '../utils/vpn';
 
 interface VideoPlayerPageProps {
   video: VideoCard;
   bookmarked: boolean;
+  sites?: SiteInfo[];
+  vpnSites?: string[];
+  onPromptVpn?: (req: VpnPromptRequest) => void;
   onToggleBookmark: (video: VideoCard) => void;
   onDownload: (video: VideoCard) => void;
   onClose: () => void;
@@ -14,6 +23,9 @@ interface VideoPlayerPageProps {
 export function VideoPlayerPage({
   video,
   bookmarked,
+  sites = [],
+  vpnSites = [],
+  onPromptVpn,
   onToggleBookmark,
   onDownload,
   onClose,
@@ -29,6 +41,23 @@ export function VideoPlayerPage({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [externalNotice, setExternalNotice] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
+
+  const resolvedSite = useMemo(
+    () => resolveSiteInfo(video.site_name || video.url, sites),
+    [video.site_name, video.url, sites]
+  );
+
+  useAutoVpnPrompt({
+    enabled: Boolean(error),
+    error,
+    errorSignature: `${video.url}:${retryNonce}`,
+    siteKey: resolvedSite.siteKey,
+    siteName: resolvedSite.siteName,
+    vpnSites,
+    onPromptVpn,
+    onRetry: () => setRetryNonce((n) => n + 1),
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -81,7 +110,7 @@ export function VideoPlayerPage({
         void window.api.stopPreview(current.token);
       }
     };
-  }, [video.url]);
+  }, [video.url, retryNonce]);
 
   useEffect(() => {
     const el = videoRef.current;
@@ -363,6 +392,26 @@ export function VideoPlayerPage({
             }}
           >
             <div>{error}</div>
+            {isVpnBlockError(error) &&
+              onPromptVpn &&
+              resolvedSite.siteKey &&
+              !vpnSites.includes(resolvedSite.siteKey) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onPromptVpn({
+                      siteKey: resolvedSite.siteKey,
+                      siteName: resolvedSite.siteName,
+                      onRetry: () => setRetryNonce((n) => n + 1),
+                    })
+                  }
+                  className="btn-base btn-primary"
+                  style={{ height: 38, padding: '0 16px', fontSize: 13 }}
+                >
+                  <Globe size={14} />
+                  <span>Connect VPN &amp; Retry</span>
+                </button>
+              )}
             {session && (
               <button
                 type="button"

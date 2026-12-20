@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Download,
   Film,
+  Globe,
   Image as ImageIcon,
   Link2,
   RefreshCw,
@@ -31,6 +32,12 @@ import { CoomerPage } from '../pages/CoomerPage';
 import { EromePage } from '../pages/EromePage';
 import { Iss3AlbumsPage } from '../pages/Iss3AlbumsPage';
 import { useTelemetryStore } from '../stores/telemetry-store';
+import {
+  isVpnBlockError,
+  isVpnEligibleProbe,
+  useAutoVpnPrompt,
+  type VpnPromptRequest,
+} from '../utils/vpn';
 import {
   TabAvailabilityCenterCard,
   TabCloudflareBanner,
@@ -603,6 +610,8 @@ interface AlbumsBrowseViewProps {
   onCancelDownload: (download: DownloadSummary) => Promise<void>;
   onCheckAvailability: () => void;
   onOpenSettings: () => void;
+  vpnSites?: string[];
+  onPromptVpn?: (req: VpnPromptRequest) => void;
 }
 
 export function AlbumsBrowseView({
@@ -624,6 +633,8 @@ export function AlbumsBrowseView({
   onCancelDownload,
   onCheckAvailability,
   onOpenSettings,
+  vpnSites = [],
+  onPromptVpn,
 }: AlbumsBrowseViewProps): React.ReactElement {
   const queryClient = useQueryClient();
   const feedScrollRef = useRef<HTMLDivElement | null>(null);
@@ -693,13 +704,18 @@ export function AlbumsBrowseView({
     [sites, probeResults]
   );
 
+  const hasVpnEligibleSite = useMemo(
+    () => sites.some((s) => isVpnEligibleProbe(probeResults[s.key])),
+    [sites, probeResults]
+  );
+
   const showCenterAvailabilityCard =
     sites.length > 0 &&
     site === 'all' &&
     !externalDetail &&
     !isSearching &&
     availableSites.length === 0 &&
-    (pendingProbeSites.length > 0 || sidecarFailed);
+    (pendingProbeSites.length > 0 || sidecarFailed || hasVpnEligibleSite);
 
   const showPendingBanner =
     !showCenterAvailabilityCard &&
@@ -892,7 +908,37 @@ export function AlbumsBrowseView({
     activeAllQueries.length > 0 &&
     interleavedItems.length === 0 &&
     activeAllQueries.every((entry) => entry.query.isError);
-  const firstQueryError = activeAllQueries.find((entry) => entry.query.error)?.query.error;
+  const firstErroredEntry = activeAllQueries.find((entry) => entry.query.isError);
+  const firstQueryError = firstErroredEntry?.query.error;
+  const blockedErrorSiteKey = firstErroredEntry?.key ?? '';
+  const blockedErrorSiteName =
+    sites.find((s) => s.key === blockedErrorSiteKey)?.name ?? blockedErrorSiteKey;
+  const canPromptVpnOnError = Boolean(
+    allQueriesErrored &&
+      blockedErrorSiteKey &&
+      isVpnBlockError(firstQueryError) &&
+      !vpnSites.includes(blockedErrorSiteKey) &&
+      onPromptVpn
+  );
+
+  const retryErroredQueries = useCallback(() => {
+    for (const entry of activeAllQueries) {
+      if (entry.query.isError) {
+        void entry.query.refetch();
+      }
+    }
+  }, [activeAllQueries]);
+
+  useAutoVpnPrompt({
+    enabled: allViewActive && allQueriesErrored,
+    error: firstQueryError,
+    errorSignature: `albums|${debouncedSearch}|${page}|${firstErroredEntry?.query.errorUpdatedAt ?? 0}`,
+    siteKey: blockedErrorSiteKey,
+    siteName: blockedErrorSiteName,
+    vpnSites,
+    onPromptVpn,
+    onRetry: retryErroredQueries,
+  });
 
   const openUnifiedItem = useCallback((item: UnifiedAlbumCardItem) => {
     const nonce = ++externalNonceRef.current;
@@ -985,6 +1031,13 @@ export function AlbumsBrowseView({
           await onEnqueueItems(pending);
         }
       } catch (err) {
+        if (isVpnBlockError(err) && onPromptVpn && !vpnSites.includes(item.siteKey)) {
+          onPromptVpn({
+            siteKey: item.siteKey,
+            siteName: item.siteName,
+            onRetry: () => handleDownloadCard(item),
+          });
+        }
         setDownloadError(err instanceof Error ? err.message : String(err));
       } finally {
         setResolvingKeys((prev) => {
@@ -1005,15 +1058,24 @@ export function AlbumsBrowseView({
   );
 
   const handleRefreshAll = () => {
+    if (activeAllQueries.length === 0) {
+      if (pendingProbeSites.length === 0) {
+        onCheckAvailability();
+      }
+      return;
+    }
     if (eromeAvailable) {
       if (isSearching) {
         void queryClient.invalidateQueries({ queryKey: ['erome-search', debouncedSearch, page] });
       } else {
-        void queryClient.fetchQuery({
-          queryKey: ['erome-browse', EROME_DEFAULT_URL, page],
-          queryFn: () =>
-            window.api.eromeBrowse({ url: EROME_DEFAULT_URL, page, forceRefresh: true }),
-        });
+        void queryClient
+          .fetchQuery({
+            queryKey: ['erome-browse', EROME_DEFAULT_URL, page],
+            queryFn: () =>
+              window.api.eromeBrowse({ url: EROME_DEFAULT_URL, page, forceRefresh: true }),
+            staleTime: 0,
+          })
+          .catch(() => {});
       }
     }
     if (coomerAvailable) {
@@ -1027,11 +1089,14 @@ export function AlbumsBrowseView({
           queryKey: ['iss3-albums-search', debouncedSearch, page],
         });
       } else {
-        void queryClient.fetchQuery({
-          queryKey: ['iss3-albums-browse', ISS3_DEFAULT_URL, page],
-          queryFn: () =>
-            window.api.iss3AlbumsBrowse({ url: ISS3_DEFAULT_URL, page, forceRefresh: true }),
-        });
+        void queryClient
+          .fetchQuery({
+            queryKey: ['iss3-albums-browse', ISS3_DEFAULT_URL, page],
+            queryFn: () =>
+              window.api.iss3AlbumsBrowse({ url: ISS3_DEFAULT_URL, page, forceRefresh: true }),
+            staleTime: 0,
+          })
+          .catch(() => {});
       }
     }
   };
@@ -1089,6 +1154,27 @@ export function AlbumsBrowseView({
       ariaLabel="Platform"
       value={site}
       onChange={(nextSite) => {
+        if (
+          nextSite !== 'all' &&
+          isVpnEligibleProbe(probeResults[nextSite]) &&
+          onPromptVpn
+        ) {
+          const targetName = sites.find((s) => s.key === nextSite)?.name ?? nextSite;
+          onPromptVpn({
+            siteKey: nextSite,
+            siteName: targetName,
+            onRetry: () => {
+              setExternalDetail(null);
+              setDownloadError(null);
+              onStateChange((prev) => ({
+                ...prev,
+                site: isAlbumSiteKey(nextSite) ? nextSite : 'all',
+                page: 1,
+              }));
+            },
+          });
+          return;
+        }
         setExternalDetail(null);
         setDownloadError(null);
         onStateChange((prev) => ({
@@ -1114,18 +1200,21 @@ export function AlbumsBrowseView({
         ...sites.map((s) => {
           const probe = probeResults[s.key];
           const isCf = probe?.status === 'cf_required';
+          const isVpnEligible = isVpnEligibleProbe(probe);
           const unavailable = Boolean(probe && probe.status !== 'checking' && !probe.available);
           return {
             value: s.key,
             label: s.name,
-            disabled: unavailable && !isCf,
+            disabled: unavailable && !isCf && !isVpnEligible,
             badge:
               verifyingSite === s.key
                 ? 'Verifying'
                 : unavailable
                   ? isCf
                     ? 'CF'
-                    : 'Offline'
+                    : isVpnEligible
+                      ? 'VPN'
+                      : 'Offline'
                   : undefined,
           };
         }),
@@ -1267,11 +1356,12 @@ export function AlbumsBrowseView({
             <button
               type="button"
               title="Refresh"
+              disabled={pendingCount > 0}
               onClick={handleRefreshAll}
               className="btn-base btn-outline"
               style={{ width: 40, height: 40, padding: 0, borderRadius: 9999, flexShrink: 0 }}
             >
-              <RefreshCw size={15} />
+              <RefreshCw size={15} className={pendingCount > 0 ? 'spin' : undefined} />
             </button>
           </form>
 
@@ -1303,15 +1393,44 @@ export function AlbumsBrowseView({
               results={probeResults}
               verifyingSite={verifyingSite}
               onVerifyCf={onVerifyCf}
+              onUseVpn={
+                onPromptVpn
+                  ? (siteKey, siteName) => onPromptVpn({ siteKey, siteName, source: 'manual' })
+                  : undefined
+              }
+              onUseVpnAll={
+                onPromptVpn
+                  ? (blockedSites) => onPromptVpn({ sites: blockedSites, source: 'manual' })
+                  : undefined
+              }
               onRetryTab={onCheckAvailability}
             />
           ) : allQueriesErrored ? (
-            <div
-              className="pill-base pill-error"
-              style={{ alignSelf: 'flex-start', padding: '8px 14px', fontSize: 13 }}
-            >
-              {isSearching ? 'Search failed' : 'Failed to load Albums'}:{' '}
-              {firstQueryError instanceof Error ? firstQueryError.message : 'Unknown error'}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <div
+                className="pill-base pill-error"
+                style={{ alignSelf: 'flex-start', padding: '8px 14px', fontSize: 13 }}
+              >
+                {isSearching ? 'Search failed' : 'Failed to load Albums'}:{' '}
+                {firstQueryError instanceof Error ? firstQueryError.message : 'Unknown error'}
+              </div>
+              {canPromptVpnOnError && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onPromptVpn?.({
+                      siteKey: blockedErrorSiteKey,
+                      siteName: blockedErrorSiteName,
+                      onRetry: retryErroredQueries,
+                    })
+                  }
+                  className="btn-base btn-primary"
+                  style={{ height: 34, padding: '0 14px', fontSize: 12.5, borderRadius: 9999 }}
+                >
+                  <Globe size={13} />
+                  <span>Connect VPN &amp; Retry</span>
+                </button>
+              )}
             </div>
           ) : isInitialLoading ? (
             <div
@@ -1454,6 +1573,8 @@ export function AlbumsBrowseView({
                 : null
             }
             onExternalBack={() => setExternalDetail(null)}
+            vpnSites={vpnSites}
+            onPromptVpn={onPromptVpn}
           />
         </div>
       )}
@@ -1495,6 +1616,8 @@ export function AlbumsBrowseView({
                 : null
             }
             onExternalBack={() => setExternalDetail(null)}
+            vpnSites={vpnSites}
+            onPromptVpn={onPromptVpn}
           />
         </div>
       )}
@@ -1532,6 +1655,8 @@ export function AlbumsBrowseView({
                 : null
             }
             onExternalBack={() => setExternalDetail(null)}
+            vpnSites={vpnSites}
+            onPromptVpn={onPromptVpn}
           />
         </div>
       )}

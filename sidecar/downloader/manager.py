@@ -10,6 +10,7 @@ from downloader.direct_file_engine import DirectFileDownloadJob, resolve_direct_
 from downloader.hls_engine import HlsDownloadJob
 from downloader.mp4_engine import Mp4DownloadJob
 from downloader.telemetry import TelemetryHub
+from http_pools import site_request_context
 from sites.crawler_utils import (
     CfChallengeRequiredError,
     MirrorsBlockedError,
@@ -86,11 +87,12 @@ class DownloadManager:
             fut.set_exception(RuntimeError(str(payload.get("error") or "HanimeTV extract failed")))
 
     async def resolve_url(self, url: str, resolution_pref: str = "best") -> Dict[str, Any]:
-        return await resolve_stream(
-            url,
-            resolution_pref=resolution_pref,
-            hanimetv_requester=self.request_hanimetv_sources,
-        )
+        with site_request_context(site_key_from_url(url)):
+            return await resolve_stream(
+                url,
+                resolution_pref=resolution_pref,
+                hanimetv_requester=self.request_hanimetv_sources,
+            )
 
     async def start_job(self, spec: Dict[str, Any]) -> None:
         job_id = str(spec["job_id"])
@@ -170,68 +172,69 @@ class DownloadManager:
         needs_fake_header_strip = True
 
         try:
-            if has_preresolved_direct and (not output_path or not part_path or resolved_at == 0):
-                title = str(spec.get("title") or "file")
-                if not resolved_at:
-                    resolved_at = now_ms
-                if not output_path or not part_path:
-                    if mode == "direct_file":
-                        output_path, part_path = resolve_direct_file_paths(dest_dir, title, extension)
+            with site_request_context(site_key):
+                if has_preresolved_direct and (not output_path or not part_path or resolved_at == 0):
+                    title = str(spec.get("title") or "file")
+                    if not resolved_at:
+                        resolved_at = now_ms
+                    if not output_path or not part_path:
+                        if mode == "direct_file":
+                            output_path, part_path = resolve_direct_file_paths(dest_dir, title, extension)
+                        else:
+                            output_path, part_path = resolve_unique_output_paths(dest_dir, title, mode=mode)
+                    await self.emit({
+                        "type": "download.resolved",
+                        "job_id": job_id,
+                        "mode": mode,
+                        "total_segments": 1 if mode == "direct_file" else total_segments,
+                        "total_bytes": total_bytes,
+                        "resolved_url": resolved_url,
+                        "headers": resolved_headers,
+                        "part_path": part_path,
+                        "output_path": output_path,
+                        "title": title,
+                        "site_name": str(spec.get("site_name") or (manifest.name if manifest else "")),
+                        "resolved_at": resolved_at,
+                    })
+                elif needs_resolve:
+                    info = await self.resolve_url(page_url, resolution_pref)
+                    site_key = str(info.get("site_key") or "")
+                    needs_fake_header_strip = bool(info.get("needs_fake_header_strip", True))
+                    resolved_headers = {**dict(info.get("headers") or {}), **resolved_headers}
+                    resolved_at = int(time.time() * 1000)
+
+                    if info.get("m3u8_url"):
+                        resolved_url = str(info["m3u8_url"])
+                        if mode not in ("hls_ts", "hls_fmp4"):
+                            mode = "hls_ts"
+                    elif info.get("direct_url"):
+                        resolved_url = str(info["direct_url"])
+                        if mode not in ("mp4_range", "mp4_stream", "direct_file"):
+                            mode = "mp4_range"
                     else:
-                        output_path, part_path = resolve_unique_output_paths(dest_dir, title, mode=mode)
-                await self.emit({
-                    "type": "download.resolved",
-                    "job_id": job_id,
-                    "mode": mode,
-                    "total_segments": 1 if mode == "direct_file" else total_segments,
-                    "total_bytes": total_bytes,
-                    "resolved_url": resolved_url,
-                    "headers": resolved_headers,
-                    "part_path": part_path,
-                    "output_path": output_path,
-                    "title": title,
-                    "site_name": str(spec.get("site_name") or (manifest.name if manifest else "")),
-                    "resolved_at": resolved_at,
-                })
-            elif needs_resolve:
-                info = await self.resolve_url(page_url, resolution_pref)
-                site_key = str(info.get("site_key") or "")
-                needs_fake_header_strip = bool(info.get("needs_fake_header_strip", True))
-                resolved_headers = {**dict(info.get("headers") or {}), **resolved_headers}
-                resolved_at = int(time.time() * 1000)
+                        raise RuntimeError("No stream URL resolved")
 
-                if info.get("m3u8_url"):
-                    resolved_url = str(info["m3u8_url"])
-                    if mode not in ("hls_ts", "hls_fmp4"):
-                        mode = "hls_ts"
-                elif info.get("direct_url"):
-                    resolved_url = str(info["direct_url"])
-                    if mode not in ("mp4_range", "mp4_stream", "direct_file"):
-                        mode = "mp4_range"
-                else:
-                    raise RuntimeError("No stream URL resolved")
+                    title = str(info.get("title") or spec.get("title") or "video")
+                    if not output_path or not part_path:
+                        if mode == "direct_file":
+                            output_path, part_path = resolve_direct_file_paths(dest_dir, title, extension)
+                        else:
+                            output_path, part_path = resolve_unique_output_paths(dest_dir, title, mode=mode)
 
-                title = str(info.get("title") or spec.get("title") or "video")
-                if not output_path or not part_path:
-                    if mode == "direct_file":
-                        output_path, part_path = resolve_direct_file_paths(dest_dir, title, extension)
-                    else:
-                        output_path, part_path = resolve_unique_output_paths(dest_dir, title, mode=mode)
-
-                await self.emit({
-                    "type": "download.resolved",
-                    "job_id": job_id,
-                    "mode": mode,
-                    "total_segments": total_segments,
-                    "total_bytes": total_bytes,
-                    "resolved_url": resolved_url,
-                    "headers": resolved_headers,
-                    "part_path": part_path,
-                    "output_path": output_path,
-                    "title": title,
-                    "site_name": str(info.get("site_name") or ""),
-                    "resolved_at": resolved_at,
-                })
+                    await self.emit({
+                        "type": "download.resolved",
+                        "job_id": job_id,
+                        "mode": mode,
+                        "total_segments": total_segments,
+                        "total_bytes": total_bytes,
+                        "resolved_url": resolved_url,
+                        "headers": resolved_headers,
+                        "part_path": part_path,
+                        "output_path": output_path,
+                        "title": title,
+                        "site_name": str(info.get("site_name") or ""),
+                        "resolved_at": resolved_at,
+                    })
 
             await self.emit({
                 "type": "download.state",
@@ -239,68 +242,69 @@ class DownloadManager:
                 "state": "downloading",
             })
 
-            if mode == "direct_file":
-                direct_job = DirectFileDownloadJob(
-                    job_id=job_id,
-                    page_url=page_url,
-                    site_key=site_key,
-                    resolved_url=resolved_url,
-                    headers=resolved_headers,
-                    resolved_at=resolved_at,
-                    output_path=output_path,
-                    part_path=part_path,
-                    emit_fn=self.emit,
-                    telemetry_hub=self.telemetry,
-                )
-                self._jobs[job_id] = direct_job
-                await direct_job.run()
-            elif mode in ("mp4_range", "mp4_stream"):
-                mp4_job = Mp4DownloadJob(
-                    job_id=job_id,
-                    page_url=page_url,
-                    site_key=site_key,
-                    resolved_url=resolved_url,
-                    headers=resolved_headers,
-                    resolved_at=resolved_at,
-                    output_path=output_path,
-                    part_path=part_path,
-                    workers=min(4, workers),
-                    resolution_pref=resolution_pref,
-                    total_bytes=total_bytes,
-                    chunk_bitmask_b64=chunk_bitmask_b64,
-                    emit_fn=self.emit,
-                    telemetry_hub=self.telemetry,
-                    resolve_fn=self.resolve_url,
-                )
-                self._jobs[job_id] = mp4_job
-                await mp4_job.run()
-            else:
-                hls_job = HlsDownloadJob(
-                    job_id=job_id,
-                    page_url=page_url,
-                    site_key=site_key,
-                    resolved_url=resolved_url,
-                    headers=resolved_headers,
-                    resolved_at=resolved_at,
-                    output_path=output_path,
-                    part_path=part_path,
-                    mode=mode,
-                    workers=workers,
-                    resolution_pref=resolution_pref,
-                    reorder_buffer_mb=reorder_buffer_mb,
-                    faststart=faststart,
-                    needs_fake_header_strip=needs_fake_header_strip,
-                    commit_seq=commit_seq,
-                    commit_byte_offset=commit_byte_offset,
-                    total_segments=total_segments,
-                    emit_fn=self.emit,
-                    telemetry_hub=self.telemetry,
-                    resolve_fn=self.resolve_url,
-                    register_subproc=self._register_subproc,
-                    unregister_subproc=self._unregister_subproc,
-                )
-                self._jobs[job_id] = hls_job
-                await hls_job.run()
+            with site_request_context(site_key):
+                if mode == "direct_file":
+                    direct_job = DirectFileDownloadJob(
+                        job_id=job_id,
+                        page_url=page_url,
+                        site_key=site_key,
+                        resolved_url=resolved_url,
+                        headers=resolved_headers,
+                        resolved_at=resolved_at,
+                        output_path=output_path,
+                        part_path=part_path,
+                        emit_fn=self.emit,
+                        telemetry_hub=self.telemetry,
+                    )
+                    self._jobs[job_id] = direct_job
+                    await direct_job.run()
+                elif mode in ("mp4_range", "mp4_stream"):
+                    mp4_job = Mp4DownloadJob(
+                        job_id=job_id,
+                        page_url=page_url,
+                        site_key=site_key,
+                        resolved_url=resolved_url,
+                        headers=resolved_headers,
+                        resolved_at=resolved_at,
+                        output_path=output_path,
+                        part_path=part_path,
+                        workers=min(4, workers),
+                        resolution_pref=resolution_pref,
+                        total_bytes=total_bytes,
+                        chunk_bitmask_b64=chunk_bitmask_b64,
+                        emit_fn=self.emit,
+                        telemetry_hub=self.telemetry,
+                        resolve_fn=self.resolve_url,
+                    )
+                    self._jobs[job_id] = mp4_job
+                    await mp4_job.run()
+                else:
+                    hls_job = HlsDownloadJob(
+                        job_id=job_id,
+                        page_url=page_url,
+                        site_key=site_key,
+                        resolved_url=resolved_url,
+                        headers=resolved_headers,
+                        resolved_at=resolved_at,
+                        output_path=output_path,
+                        part_path=part_path,
+                        mode=mode,
+                        workers=workers,
+                        resolution_pref=resolution_pref,
+                        reorder_buffer_mb=reorder_buffer_mb,
+                        faststart=faststart,
+                        needs_fake_header_strip=needs_fake_header_strip,
+                        commit_seq=commit_seq,
+                        commit_byte_offset=commit_byte_offset,
+                        total_segments=total_segments,
+                        emit_fn=self.emit,
+                        telemetry_hub=self.telemetry,
+                        resolve_fn=self.resolve_url,
+                        register_subproc=self._register_subproc,
+                        unregister_subproc=self._unregister_subproc,
+                    )
+                    self._jobs[job_id] = hls_job
+                    await hls_job.run()
 
         except CfChallengeRequiredError as exc:
             await self.emit({

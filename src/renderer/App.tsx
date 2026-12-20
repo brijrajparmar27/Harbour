@@ -11,6 +11,7 @@ import {
   type SiteProbeResult,
   type UpdateCheckResult,
   type VideoCard,
+  type VpnState,
 } from '../shared/ipc';
 import type { HarbourApi } from '../preload/index';
 import {
@@ -31,6 +32,8 @@ import { SplashScreen } from './components/SplashScreen';
 import { StarRepoModal } from './components/StarRepoModal';
 import { UpdateBanner } from './components/UpdateBanner';
 import { TitleBar } from './components/ui/TitleBar';
+import { VpnPromptModal } from './components/VpnPromptModal';
+import { isVpnEligibleProbe, type VpnPromptRequest } from './utils/vpn';
 import { DownloadsPage } from './pages/DownloadsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { VideoPlayerPage } from './pages/VideoPlayerPage';
@@ -146,6 +149,9 @@ export function App(): React.ReactElement {
   const [cfBannerDismissedTabs, setCfBannerDismissedTabs] = useState<
     Partial<Record<VideoCategoryTab | 'albums', boolean>>
   >({});
+  const [vpnState, setVpnState] = useState<VpnState | null>(null);
+  const [vpnPrompt, setVpnPrompt] = useState<VpnPromptRequest | null>(null);
+  const vpnSitesRef = useRef<string[]>([]);
   const siteProbeRunRef = useRef<Record<string, number>>({});
   const probedOnReadyRef = useRef<Set<string>>(new Set());
 
@@ -157,8 +163,17 @@ export function App(): React.ReactElement {
         setShowStarPrompt(true);
       }
     });
+    void window.api
+      .getVpnState()
+      .then(setVpnState)
+      .catch(() => {
+        // Ignore initial VPN state error
+      });
     const unsubStatus = window.api.onSidecarStatus((status) => {
       setSidecar(status);
+    });
+    const unsubVpn = window.api.onVpnStateChanged((next) => {
+      setVpnState(next);
     });
     const unsubTelemetry = window.api.onTelemetryBatch((batch) => {
       useTelemetryStore.getState().applyBatch(batch);
@@ -172,6 +187,7 @@ export function App(): React.ReactElement {
     });
     return () => {
       unsubStatus();
+      unsubVpn();
       unsubTelemetry();
       unsubJobState();
       unsubBatch();
@@ -265,9 +281,13 @@ export function App(): React.ReactElement {
   );
 
   const probeSiteList = useCallback(
-    (sitesToProbe: SiteInfo[], options?: { clearBrowseCache?: boolean }) => {
+    (
+      sitesToProbe: SiteInfo[],
+      options?: { clearBrowseCache?: boolean; autoPromptOnBlocked?: boolean }
+    ) => {
       if (sitesToProbe.length === 0) return;
       const runIds: Record<string, number> = {};
+      const runResults: Record<string, SiteProbeResult> = {};
       for (const s of sitesToProbe) {
         const nextRunId = (siteProbeRunRef.current[s.key] ?? 0) + 1;
         siteProbeRunRef.current[s.key] = nextRunId;
@@ -325,6 +345,7 @@ export function App(): React.ReactElement {
           try {
             const res = await window.api.probeSite(s.key);
             if (siteProbeRunRef.current[s.key] !== runIds[s.key]) continue;
+            runResults[s.key] = res;
             pendingUpdates[s.key] = res;
             if (res.available && res.browseResult) {
               pendingBrowseCache.push({ siteKey: s.key, result: res.browseResult });
@@ -339,6 +360,22 @@ export function App(): React.ReactElement {
       const workerCount = Math.min(PROBE_CONCURRENCY, sitesToProbe.length);
       void Promise.allSettled(Array.from({ length: workerCount }, () => worker())).then(() => {
         flushPending();
+        if (!options?.autoPromptOnBlocked) return;
+        const blockedSites = sitesToProbe
+          .filter((s) => {
+            if (siteProbeRunRef.current[s.key] !== runIds[s.key]) return false;
+            if (vpnSitesRef.current.includes(s.key)) return false;
+            return isVpnEligibleProbe(runResults[s.key]);
+          })
+          .map((s) => ({ siteKey: s.key, siteName: s.name }));
+        if (blockedSites.length > 0) {
+          setVpnPrompt((prev) =>
+            prev ?? {
+              sites: blockedSites,
+              source: 'checker',
+            }
+          );
+        }
       });
     },
     [queryClient]
@@ -365,7 +402,7 @@ export function App(): React.ReactElement {
     for (const s of unprobed) {
       probedOnReadyRef.current.add(s.key);
     }
-    probeSiteList(unprobed);
+    probeSiteList(unprobed, { autoPromptOnBlocked: true });
   }, [sidecarReady, settingsQuery.isSuccess, sitesQuery.isSuccess, allSites, enabledSites, probeSiteList]);
 
   const verifySingleSiteOnce = useCallback(
@@ -611,16 +648,86 @@ export function App(): React.ReactElement {
         void queryClient.invalidateQueries({ queryKey: ['erome-browse'] });
         void queryClient.invalidateQueries({ queryKey: ['coomer-recent-posts'] });
         void queryClient.invalidateQueries({ queryKey: ['iss3-albums-browse'] });
-        probeSiteList(enabledAlbumSites);
+        probeSiteList(enabledAlbumSites, { autoPromptOnBlocked: true });
         return;
       }
       const tabSites = enabledVideoSites.filter(
         (s) => (s.category ?? 'classic') === category
       );
       setCfBannerDismissedTabs((prev) => ({ ...prev, [category]: false }));
-      probeSiteList(tabSites, { clearBrowseCache: true });
+      probeSiteList(tabSites, { clearBrowseCache: true, autoPromptOnBlocked: true });
     },
     [enabledAlbumSites, enabledVideoSites, probeSiteList, queryClient]
+  );
+
+  const vpnSites = useMemo(() => vpnState?.sites ?? [], [vpnState?.sites]);
+  vpnSitesRef.current = vpnSites;
+
+  const invalidateSiteQueriesAndReprobe = useCallback(
+    (siteKeys: string[]) => {
+      const keySet = new Set(siteKeys.map((k) => k.toLowerCase()).filter(Boolean));
+      if (keySet.size === 0) return;
+      for (const sKey of keySet) {
+        queryClient.removeQueries({ queryKey: ['browse', sKey] });
+        queryClient.removeQueries({ queryKey: ['search', sKey] });
+        queryClient.removeQueries({ queryKey: ['categories', sKey] });
+        if (sKey === 'erome') {
+          void queryClient.invalidateQueries({ queryKey: ['erome-browse'] });
+          void queryClient.invalidateQueries({ queryKey: ['erome-search'] });
+        } else if (sKey === 'coomer') {
+          void queryClient.invalidateQueries({ queryKey: ['coomer-creators'] });
+          void queryClient.invalidateQueries({ queryKey: ['coomer-recent-posts'] });
+          void queryClient.invalidateQueries({ queryKey: ['coomer-creator-posts'] });
+        } else if (sKey === 'indiansexstories3_albums') {
+          void queryClient.invalidateQueries({ queryKey: ['iss3-albums-browse'] });
+          void queryClient.invalidateQueries({ queryKey: ['iss3-albums-search'] });
+        }
+      }
+      if (sidecarReady) {
+        const targets = enabledSites.filter((s) => keySet.has(s.key.toLowerCase()));
+        if (targets.length > 0) {
+          probeSiteList(targets, { clearBrowseCache: true, autoPromptOnBlocked: false });
+        }
+      }
+    },
+    [enabledSites, probeSiteList, queryClient, sidecarReady]
+  );
+
+  const handleVpnConnected = useCallback(
+    (siteKeys: string[], nextState: VpnState) => {
+      setVpnState(nextState);
+      invalidateSiteQueriesAndReprobe(siteKeys);
+    },
+    [invalidateSiteQueriesAndReprobe]
+  );
+
+  const handleDisconnectVpnSite = useCallback(
+    async (siteKey: string) => {
+      const nextState = await window.api.disconnectVpnSite({ siteKey });
+      setVpnState(nextState);
+      invalidateSiteQueriesAndReprobe([siteKey]);
+    },
+    [invalidateSiteQueriesAndReprobe]
+  );
+
+  const handleDisconnectAllVpn = useCallback(async () => {
+    const previousSites = vpnState?.sites ?? [];
+    const nextState = await window.api.disconnectAllVpn();
+    setVpnState(nextState);
+    if (previousSites.length > 0) {
+      invalidateSiteQueriesAndReprobe(previousSites);
+    }
+  }, [invalidateSiteQueriesAndReprobe, vpnState?.sites]);
+
+  const handleSwitchVpnRegion = useCallback(
+    async (region: string) => {
+      const activeSites = vpnState?.sites ?? [];
+      if (activeSites.length === 0) return;
+      const nextState = await window.api.connectVpnSites({ siteKeys: activeSites, region });
+      setVpnState(nextState);
+      invalidateSiteQueriesAndReprobe(nextState.sites);
+    },
+    [invalidateSiteQueriesAndReprobe, vpnState?.sites]
   );
 
   const tabRef = useRef(tab);
@@ -732,6 +839,8 @@ export function App(): React.ReactElement {
           title={tabTitles[tab].title}
           subtitle={tabTitles[tab].subtitle}
           sidecar={sidecar}
+          vpnState={vpnState}
+          onDisconnectVpn={() => void handleDisconnectAllVpn()}
           theme={theme}
           onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
           activeDownloadsCount={activeDownloadsCount}
@@ -753,6 +862,9 @@ export function App(): React.ReactElement {
             <VideoPlayerPage
               video={previewVideo}
               bookmarked={bookmarkedUrls.has(previewVideo.url)}
+              sites={allSites}
+              vpnSites={vpnSites}
+              onPromptVpn={setVpnPrompt}
               onToggleBookmark={(item) => void handleToggleBookmark(item)}
               onDownload={(item) => void handleDownloadVideo(item)}
               onClose={() => setPreviewVideo(null)}
@@ -809,6 +921,8 @@ export function App(): React.ReactElement {
                 onCancelDownload={(d) => void handleCancelDownload(d)}
                 onCheckAvailability={() => handleCheckTabAvailability(tab)}
                 onOpenSettings={() => handleSidebarNav('settings')}
+                vpnSites={vpnSites}
+                onPromptVpn={setVpnPrompt}
               />
             </div>
           )}
@@ -843,6 +957,8 @@ export function App(): React.ReactElement {
                 onCancelDownload={handleCancelDownload}
                 onCheckAvailability={() => handleCheckTabAvailability('albums')}
                 onOpenSettings={() => handleSidebarNav('settings')}
+                vpnSites={vpnSites}
+                onPromptVpn={setVpnPrompt}
               />
             </div>
           )}
@@ -869,10 +985,21 @@ export function App(): React.ReactElement {
                 setPreviewVideo(null);
                 setTab(targetTab);
               }}
+              vpnState={vpnState}
+              onDisconnectVpnSite={handleDisconnectVpnSite}
+              onDisconnectAllVpn={handleDisconnectAllVpn}
+              onSwitchVpnRegion={handleSwitchVpnRegion}
             />
           )}
         </main>
       </div>
+
+      <VpnPromptModal
+        request={!showSplash && !showStarPrompt ? vpnPrompt : null}
+        vpnState={vpnState}
+        onClose={() => setVpnPrompt(null)}
+        onConnected={handleVpnConnected}
+      />
 
       {showSplash && <SplashScreen onFinish={() => setShowSplash(false)} />}
       {!showSplash && showStarPrompt && (

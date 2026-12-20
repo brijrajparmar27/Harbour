@@ -1,10 +1,127 @@
 import { BrowserWindow, session } from 'electron';
 import { upsertSiteSession } from '../db/repositories';
+import { getProxyConfig } from '../db/sqlite';
 import { siteRegistry } from '../sites/site-registry';
+import type { VpnActiveProxy } from '../vpn/types';
+import { logVpn } from '../vpn/vpn-logger';
 import type { SiteSession } from '../../shared/ipc';
 
 const CF_PARTITION = 'persist:cf';
+const PROXY_BYPASS_RULES = '127.0.0.1,localhost,<local>';
 const pendingChallenges = new Map<string, Promise<void>>();
+
+export type CfVpnProxyProvider = (siteKey: string) => VpnActiveProxy | null;
+
+let vpnProxyProvider: CfVpnProxyProvider | null = null;
+
+/**
+ * Registers the provider used to look up active per-site VPN proxies for the
+ * `persist:cf` challenge window.
+ */
+export function setCfVpnProxyProvider(provider: CfVpnProxyProvider | null): void {
+  vpnProxyProvider = provider;
+}
+
+interface ProxyAuthTarget {
+  host: string;
+  port: number;
+  username: string;
+  password: string;
+}
+
+function normalizeAuthHost(host: string): string {
+  return host.trim().toLowerCase().replace(/^\[|\]$/g, '');
+}
+
+function formatProxyHost(host: string): string {
+  const trimmed = host.trim();
+  return trimmed.includes(':') && !trimmed.startsWith('[') ? `[${trimmed}]` : trimmed;
+}
+
+function parseCustomProxyUrl(rawUrl: string): {
+  proxyRules: string;
+  authTarget: ProxyAuthTarget | null;
+} {
+  const trimmed = rawUrl.trim();
+  try {
+    const parsed = new URL(trimmed);
+    const hasAuth = Boolean(parsed.username || parsed.password);
+    const defaultPort =
+      parsed.protocol === 'https:'
+        ? 443
+        : parsed.protocol === 'socks5:' ||
+            parsed.protocol === 'socks:' ||
+            parsed.protocol === 'socks4:'
+          ? 1080
+          : 80;
+    const port = parsed.port ? Number(parsed.port) : defaultPort;
+    const host = normalizeAuthHost(parsed.hostname);
+    if (hasAuth && host && Number.isFinite(port) && port > 0) {
+      const cleanHost = parsed.port ? `${parsed.hostname}:${parsed.port}` : parsed.hostname;
+      return {
+        proxyRules: `${parsed.protocol}//${cleanHost}`,
+        authTarget: {
+          host,
+          port,
+          username: decodeURIComponent(parsed.username),
+          password: decodeURIComponent(parsed.password),
+        },
+      };
+    }
+  } catch {
+    // Non-URL proxyRules string (e.g., "127.0.0.1:7890" or "https=...") — pass through directly.
+  }
+  return { proxyRules: trimmed, authTarget: null };
+}
+
+async function configureCfSessionProxy(
+  cfSession: Electron.Session,
+  siteKey: string
+): Promise<ProxyAuthTarget | null> {
+  const vpnProxy = vpnProxyProvider?.(siteKey) ?? null;
+  if (vpnProxy) {
+    const proxyOrigin = `${vpnProxy.protocol}://${formatProxyHost(vpnProxy.host)}:${vpnProxy.port}`;
+    logVpn('info', 'Configuring persist:cf session with VPN proxy', {
+      siteKey,
+      proxyOrigin,
+    });
+    await cfSession.setProxy({
+      proxyRules: `https=${proxyOrigin};http=${proxyOrigin}`,
+      proxyBypassRules: PROXY_BYPASS_RULES,
+    });
+    await cfSession.closeAllConnections();
+    if (vpnProxy.username || vpnProxy.password) {
+      return {
+        host: normalizeAuthHost(vpnProxy.host),
+        port: vpnProxy.port,
+        username: vpnProxy.username,
+        password: vpnProxy.password,
+      };
+    }
+    return null;
+  }
+
+  const proxy = getProxyConfig();
+  if (proxy.mode === 'custom' && proxy.url?.trim()) {
+    const { proxyRules, authTarget } = parseCustomProxyUrl(proxy.url);
+    await cfSession.setProxy({
+      proxyRules,
+      proxyBypassRules: PROXY_BYPASS_RULES,
+    });
+    await cfSession.closeAllConnections();
+    return authTarget;
+  }
+
+  if (proxy.mode === 'system') {
+    await cfSession.setProxy({ mode: 'system' });
+    await cfSession.closeAllConnections();
+    return null;
+  }
+
+  await cfSession.setProxy({ mode: 'direct' });
+  await cfSession.closeAllConnections();
+  return null;
+}
 
 /**
  * Deduplicated Cloudflare challenge solver using a single `persist:cf` BrowserWindow per host.
@@ -101,12 +218,16 @@ async function runChallengeWindow(
   onSessionUpdated: () => Promise<void>
 ): Promise<void> {
   const cfSession = session.fromPartition(CF_PARTITION);
-  const siteKey = siteRegistry.siteKeyFromHost(host);
+  const hostSiteKey = siteRegistry.siteKeyFromHost(host);
+  const siteKey = siteRegistry.get(hostSiteKey)
+    ? hostSiteKey
+    : siteRegistry.siteKeyFromUrl(targetUrl) || hostSiteKey;
   const loadUrl = buildLoadUrl(host, targetUrl);
 
   // Clear any stale cf_clearance for this host so did-finish-load doesn't immediately
   // close the window with the same rejected cookie that triggered CF_CHALLENGE_REQUIRED.
   await clearStaleCfClearance(cfSession, host);
+  const proxyAuthTarget = await configureCfSessionProxy(cfSession, siteKey);
 
   return new Promise<void>((resolve, reject) => {
     let settled = false;
@@ -125,6 +246,23 @@ async function runChallengeWindow(
       },
     });
 
+    const onLogin = (
+      event: Electron.Event,
+      _details: Electron.LoginAuthenticationResponseDetails,
+      authInfo: Electron.AuthInfo,
+      callback: (username?: string, password?: string) => void
+    ) => {
+      if (
+        proxyAuthTarget &&
+        authInfo.isProxy &&
+        normalizeAuthHost(authInfo.host) === proxyAuthTarget.host &&
+        authInfo.port === proxyAuthTarget.port
+      ) {
+        event.preventDefault();
+        callback(proxyAuthTarget.username, proxyAuthTarget.password);
+      }
+    };
+
     const cleanup = () => {
       if (postCookieTimer) {
         clearTimeout(postCookieTimer);
@@ -133,6 +271,9 @@ async function runChallengeWindow(
       cfSession.cookies.removeListener('changed', onCookieChanged);
       if (!win.isDestroyed()) {
         win.removeListener('closed', onClosed);
+        if (!win.webContents.isDestroyed()) {
+          win.webContents.removeListener('login', onLogin);
+        }
       }
     };
 
@@ -213,6 +354,7 @@ async function runChallengeWindow(
 
     cfSession.cookies.on('changed', onCookieChanged);
     win.on('closed', onClosed);
+    win.webContents.on('login', onLogin);
 
     win.webContents.on('did-finish-load', () => {
       void tryFinishIfCleared();

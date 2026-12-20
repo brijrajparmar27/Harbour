@@ -2,6 +2,7 @@ import type { ProxyConfig, SiteSession } from './ipc';
 
 export type ErrorCode =
   | 'CF_CHALLENGE_REQUIRED'
+  | 'GEO_BLOCKED'
   | 'MANIFEST_EXPIRED'
   | 'MIRRORS_BLOCKED'
   | 'UNSUPPORTED_URL'
@@ -59,8 +60,20 @@ export interface TelemetryBatch {
   jobs: JobTelemetry[];
 }
 
+export interface VpnProxyConfig {
+  enabled: boolean;
+  proxyUrl: string;
+  sites: string[];
+}
+
 export type SidecarCommand =
-  | { id: string; cmd: 'sync_config'; proxy: ProxyConfig; site_sessions: SiteSession[] }
+  | {
+      id: string;
+      cmd: 'sync_config';
+      proxy: ProxyConfig;
+      site_sessions: SiteSession[];
+      vpn?: VpnProxyConfig;
+    }
   | { id: string; cmd: 'ping' }
   | { id: string; cmd: 'sites.list' }
   | { id: string; cmd: 'sites.categories'; site: string }
@@ -94,16 +107,26 @@ export type SidecarCommand =
   | { id: string; cmd: 'preview.qos'; token: string; paused?: boolean }
   | {
       id: string;
+      cmd: 'hanimetv.fetch';
+      method: 'GET' | 'POST';
+      url: string;
+      headers?: Record<string, string>;
+      body?: string;
+    }
+  | {
+      id: string;
       cmd: 'hanimetv.extract_result';
       req_id: string;
       ok: boolean;
       sources?: Array<{ url: string; height?: number; width?: number; label?: string; kind?: string }>;
       error?: string;
-    };
+    }
+  | { id: string; cmd: 'vpn.probe'; proxyUrl: string; timeout?: number };
 
 export type SidecarEvent =
   | { type: 'response'; id: string; ok: true; data: unknown }
   | { type: 'response'; id: string; ok: false; error_code: ErrorCode; message: string; host?: string }
+  | { type: 'vpn.proxy_error'; status: number; message: string }
   | { type: 'hanimetv.extract_request'; req_id: string; slug: string }
   | {
       type: 'download.resolved';

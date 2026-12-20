@@ -4,8 +4,10 @@ import crypto from 'crypto';
 import path from 'path';
 import readline from 'readline';
 import type { ProxyConfig, SidecarStatus, SiteInfo } from '../../shared/ipc';
+import type { VpnProxyConfig } from '../../shared/ws-protocol';
 import { getProxyConfig, getSiteSessions } from '../db/sqlite';
 import { siteRegistry } from '../sites/site-registry';
+import { logVpn } from '../vpn/vpn-logger';
 import { SidecarWsClient } from './ws-client';
 
 export function parseElectronProxyString(pacResult: string): string {
@@ -73,6 +75,7 @@ export class SidecarSupervisor {
   };
   private onStatusChange?: (status: SidecarStatus) => void;
   private onReadyCallback?: () => void;
+  private vpnConfigProvider?: () => VpnProxyConfig | undefined;
 
   constructor(onStatusChange?: (status: SidecarStatus) => void, onReady?: () => void) {
     this.onStatusChange = onStatusChange;
@@ -84,6 +87,10 @@ export class SidecarSupervisor {
 
   setOnReady(cb: () => void): void {
     this.onReadyCallback = cb;
+  }
+
+  setVpnConfigProvider(provider: () => VpnProxyConfig | undefined): void {
+    this.vpnConfigProvider = provider;
   }
 
   getStatus(): SidecarStatus {
@@ -118,7 +125,14 @@ export class SidecarSupervisor {
       if (child.stderr) {
         child.stderr.on('data', (chunk: Buffer) => {
           const text = chunk.toString('utf8').trim();
-          if (text) console.error(`[sidecar:stderr] ${text}`);
+          if (text) {
+            console.error(`[sidecar:stderr] ${text}`);
+            for (const line of text.split(/\r?\n/)) {
+              if (line.includes('[vpn]')) {
+                logVpn('warn', `sidecar ${line.trim()}`);
+              }
+            }
+          }
         });
       }
 
@@ -183,10 +197,12 @@ export class SidecarSupervisor {
     const rawProxy = getProxyConfig();
     const proxy = await resolveEffectiveProxy(rawProxy);
     const site_sessions = getSiteSessions();
+    const vpn = this.vpnConfigProvider?.();
     await this.wsClient.sendCommand({
       cmd: 'sync_config',
       proxy,
       site_sessions,
+      ...(vpn ? { vpn } : {}),
     });
   }
 

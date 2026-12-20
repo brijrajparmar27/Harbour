@@ -48,6 +48,7 @@ export type SiteHealthState =
   | 'checking'
   | 'ok'
   | 'cf_required'
+  | 'geo_blocked'
   | 'blocked'
   | 'timeout'
   | 'empty'
@@ -60,6 +61,7 @@ export interface SiteProbeResult {
   status: SiteHealthState;
   reason?: string;
   host?: string;
+  vpnEligible?: boolean;
   latencyMs?: number;
   browseResult?: BrowseResult;
 }
@@ -355,6 +357,34 @@ export interface UpdateCheckResult {
   asset: UpdateAssetInfo | null;
   checkedAt: number;
   error?: string;
+}
+
+export interface VpnLocation {
+  id: string;
+  name: string;
+  phrases: string[];
+  region: string;
+  countryCode: string;
+  type: 0 | 1;
+  proxyType: 0 | 1;
+  icon_status: number;
+  icon_name: string;
+  weight?: string | number;
+  isOptimal?: boolean;
+}
+
+export type VpnConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
+
+export interface VpnState {
+  status: VpnConnectionStatus;
+  region: string;
+  locationName: string;
+  activeServerIp: string | null;
+  proxyUrl: string;
+  sites: string[];
+  locations: VpnLocation[];
+  lastError: string | null;
+  latencyMs?: number | null;
 }
 
 export type { DownloadMode, DownloadState, ErrorCode, TelemetryBatch };

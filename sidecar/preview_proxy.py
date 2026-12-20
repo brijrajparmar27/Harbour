@@ -10,7 +10,14 @@ import m3u8
 from aiohttp import web
 
 from cpu_pool import run_cpu, strip_fake_header_mv, strip_png_wrapper
-from http_pools import DEFAULT_USER_AGENT, host_limiter, interactive_pool, referer_for_site, runtime_config
+from http_pools import (
+    DEFAULT_USER_AGENT,
+    host_limiter,
+    interactive_pool,
+    referer_for_site,
+    runtime_config,
+    site_request_context,
+)
 from qos import bulk_qos
 from sites.crawler_utils import select_m3u8_variant, site_key_from_url
 
@@ -121,6 +128,7 @@ class PreviewSession:
     ttl_task: Optional[asyncio.Task[Any]] = None
     inflight_tasks: Dict[int, asyncio.Task[bytes]] = field(default_factory=dict)
     background_tasks: Set[asyncio.Task[Any]] = field(default_factory=set)
+    vpn_sem: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(2))
     closed: bool = False
 
 
@@ -146,21 +154,35 @@ class PreviewProxyManager:
             cookies = ov.get("cookies") or None
         return hdrs, cookies
 
-    async def _fetch_bytes(self, session: PreviewSession, url: str, timeout: float = 15.0) -> bytes:
+    async def _fetch_bytes(self, session: PreviewSession, url: str, timeout: Optional[float] = None) -> bytes:
         hdrs, cookies = self._build_headers(session, url)
+        if timeout is None:
+            timeout = 45.0 if runtime_config.is_vpn_site(session.site_key, url) else 15.0
         resp = await interactive_pool.get(url, headers=hdrs, cookies=cookies, timeout=timeout)
         status = getattr(resp, "status_code", 0)
         if status >= 400:
             raise web.HTTPBadGateway(text=f"Upstream HTTP {status}", headers=CORS_HEADERS)
         return bytes(getattr(resp, "content", b"") or b"")
 
-    async def _fetch_text(self, session: PreviewSession, url: str) -> str:
+    async def _fetch_text(self, session: PreviewSession, url: str, timeout: Optional[float] = None) -> str:
         hdrs, cookies = self._build_headers(session, url)
-        resp = await interactive_pool.get(url, headers=hdrs, cookies=cookies, timeout=15.0)
-        status = getattr(resp, "status_code", 0)
-        if status >= 400:
-            raise RuntimeError(f"Manifest HTTP {status}")
-        return getattr(resp, "text", "") or ""
+        is_vpn = runtime_config.is_vpn_site(session.site_key, url)
+        eff_timeout = timeout if timeout is not None else (30.0 if is_vpn else 15.0)
+        last_exc: Optional[Exception] = None
+        attempts = 2 if is_vpn else 1
+        for attempt in range(attempts):
+            try:
+                resp = await interactive_pool.get(url, headers=hdrs, cookies=cookies, timeout=eff_timeout)
+                status = getattr(resp, "status_code", 0)
+                if status >= 400:
+                    raise RuntimeError(f"Manifest HTTP {status}")
+                return getattr(resp, "text", "") or ""
+            except Exception as exc:
+                last_exc = exc
+                if attempt + 1 < attempts and "Manifest HTTP" not in str(exc):
+                    continue
+                raise
+        raise last_exc or RuntimeError("Failed to fetch manifest")
 
     def _reset_ttl(self, session: PreviewSession) -> None:
         session.last_access = time.monotonic()
@@ -305,8 +327,13 @@ class PreviewProxyManager:
             if session.closed or idx < 0 or idx >= len(session.segments):
                 raise web.HTTPNotFound(text="Segment not found", headers=CORS_HEADERS)
             seg = session.segments[idx]
-            async with bulk_qos.preview_fetch():
-                raw = await self._fetch_bytes(session, seg.url, timeout=15.0)
+            with site_request_context(session.site_key):
+                async with bulk_qos.preview_fetch():
+                    if runtime_config.is_vpn_site(session.site_key, seg.url):
+                        async with session.vpn_sem:
+                            raw = await self._fetch_bytes(session, seg.url)
+                    else:
+                        raw = await self._fetch_bytes(session, seg.url)
 
             if seg.is_encrypted:
                 # Strip any external PNG wrapper before serving ciphertext so hls.js/players decrypt cleanly
@@ -334,14 +361,16 @@ class PreviewProxyManager:
     def _schedule_prefetch(self, session: PreviewSession, start_idx: int, count: int = PREFETCH_AHEAD) -> None:
         if session.closed or session.mode != "hls":
             return
-        end_idx = min(len(session.segments), start_idx + count)
+        eff_count = min(count, 2) if runtime_config.is_vpn_site(session.site_key) else count
+        end_idx = min(len(session.segments), start_idx + eff_count)
         for idx in range(max(0, start_idx), end_idx):
             if self.cache.has(session.token, idx) or idx in session.inflight_tasks:
                 continue
 
             async def _bg(seg_idx: int = idx) -> None:
                 try:
-                    await self._fetch_and_cache_segment(session, seg_idx)
+                    with site_request_context(session.site_key):
+                        await self._fetch_and_cache_segment(session, seg_idx)
                 except Exception:
                     pass
 
@@ -396,7 +425,8 @@ class PreviewProxyManager:
                 "total_segments": 0,
             }
 
-        info = await resolve_fn(page_url, resolution_pref)
+        with site_request_context(site_key_from_url(page_url)):
+            info = await resolve_fn(page_url, resolution_pref)
         token = uuid.uuid4().hex
         m3u8_url = str(info.get("m3u8_url") or "")
         direct_url = str(info.get("direct_url") or "")
@@ -419,7 +449,8 @@ class PreviewProxyManager:
             self._sessions[token] = session
             self._reset_ttl(session)
             try:
-                await self._load_and_rewrite_playlist(session, m3u8_url)
+                with site_request_context(session.site_key):
+                    await self._load_and_rewrite_playlist(session, m3u8_url)
             except Exception:
                 await self.stop_session(token)
                 raise
@@ -428,7 +459,8 @@ class PreviewProxyManager:
             if session.init_url:
                 async def _warm_init() -> None:
                     try:
-                        session.init_bytes = await self._fetch_bytes(session, session.init_url, timeout=15.0)
+                        with site_request_context(session.site_key):
+                            session.init_bytes = await self._fetch_bytes(session, session.init_url)
                     except Exception:
                         pass
                 t_init = asyncio.create_task(_warm_init())
@@ -438,7 +470,8 @@ class PreviewProxyManager:
             if session.key_urls:
                 async def _warm_key() -> None:
                     try:
-                        session.key_cache[0] = await self._fetch_bytes(session, session.key_urls[0], timeout=15.0)
+                        with site_request_context(session.site_key):
+                            session.key_cache[0] = await self._fetch_bytes(session, session.key_urls[0])
                     except Exception:
                         pass
                 t_key = asyncio.create_task(_warm_key())
@@ -523,16 +556,17 @@ class PreviewProxyManager:
         session = self._sessions.get(token)
         if session is None or session.mode != "hls":
             return web.Response(status=404, text="Preview session not found", headers=CORS_HEADERS)
-        self._reset_ttl(session)
-        return web.Response(
-            status=200,
-            text=session.playlist_text,
-            headers={
-                **CORS_HEADERS,
-                "Content-Type": "application/vnd.apple.mpegurl",
-                "Cache-Control": "no-store",
-            },
-        )
+        with site_request_context(session.site_key):
+            self._reset_ttl(session)
+            return web.Response(
+                status=200,
+                text=session.playlist_text,
+                headers={
+                    **CORS_HEADERS,
+                    "Content-Type": "application/vnd.apple.mpegurl",
+                    "Cache-Control": "no-store",
+                },
+            )
 
     async def handle_segment(self, request: web.Request) -> web.Response:
         token = request.match_info.get("token", "")
@@ -547,74 +581,104 @@ class PreviewProxyManager:
         if idx < 0 or idx >= len(session.segments):
             return web.Response(status=404, text="Segment out of range", headers=CORS_HEADERS)
 
-        self._reset_ttl(session)
-        session.last_requested_idx = idx
-        self._schedule_prefetch(session, idx + 1, PREFETCH_AHEAD)
+        with site_request_context(session.site_key):
+            self._reset_ttl(session)
+            session.last_requested_idx = idx
+            self._schedule_prefetch(session, idx + 1, PREFETCH_AHEAD)
 
-        data = await self._fetch_and_cache_segment(session, idx)
-        self._update_lookahead_qos(session)
-        ctype = "video/mp4" if session.init_url else "video/mp2t"
-        return web.Response(
-            status=200,
-            body=data,
-            headers={
-                **CORS_HEADERS,
-                "Content-Type": ctype,
-                "Content-Length": str(len(data)),
-                "Cache-Control": "no-store",
-            },
-        )
+            try:
+                data = await self._fetch_and_cache_segment(session, idx)
+            except web.HTTPException:
+                raise
+            except Exception as exc:
+                return web.Response(
+                    status=502,
+                    text=f"Segment fetch failed: {exc}",
+                    headers=CORS_HEADERS,
+                )
+            self._update_lookahead_qos(session)
+            ctype = "video/mp4" if session.init_url else "video/mp2t"
+            return web.Response(
+                status=200,
+                body=data,
+                headers={
+                    **CORS_HEADERS,
+                    "Content-Type": ctype,
+                    "Content-Length": str(len(data)),
+                    "Cache-Control": "no-store",
+                },
+            )
 
     async def handle_key(self, request: web.Request) -> web.Response:
         token = request.match_info.get("token", "")
         session = self._sessions.get(token)
         if session is None or session.mode != "hls":
             return web.Response(status=404, text="Preview session not found", headers=CORS_HEADERS)
-        self._reset_ttl(session)
+        with site_request_context(session.site_key):
+            self._reset_ttl(session)
 
-        try:
-            key_idx = int(request.query.get("idx", "0"))
-        except ValueError:
-            key_idx = 0
-        if key_idx < 0 or key_idx >= len(session.key_urls):
-            return web.Response(status=404, text="Key not found", headers=CORS_HEADERS)
+            try:
+                key_idx = int(request.query.get("idx", "0"))
+            except ValueError:
+                key_idx = 0
+            if key_idx < 0 or key_idx >= len(session.key_urls):
+                return web.Response(status=404, text="Key not found", headers=CORS_HEADERS)
 
-        data = session.key_cache.get(key_idx)
-        if data is None:
-            data = await self._fetch_bytes(session, session.key_urls[key_idx], timeout=15.0)
-            session.key_cache[key_idx] = data
+            data = session.key_cache.get(key_idx)
+            if data is None:
+                try:
+                    data = await self._fetch_bytes(session, session.key_urls[key_idx])
+                except web.HTTPException:
+                    raise
+                except Exception as exc:
+                    return web.Response(
+                        status=502,
+                        text=f"Key fetch failed: {exc}",
+                        headers=CORS_HEADERS,
+                    )
+                session.key_cache[key_idx] = data
 
-        return web.Response(
-            status=200,
-            body=data,
-            headers={
-                **CORS_HEADERS,
-                "Content-Type": "application/octet-stream",
-                "Content-Length": str(len(data)),
-                "Cache-Control": "no-store",
-            },
-        )
+            return web.Response(
+                status=200,
+                body=data,
+                headers={
+                    **CORS_HEADERS,
+                    "Content-Type": "application/octet-stream",
+                    "Content-Length": str(len(data)),
+                    "Cache-Control": "no-store",
+                },
+            )
 
     async def handle_init(self, request: web.Request) -> web.Response:
         token = request.match_info.get("token", "")
         session = self._sessions.get(token)
         if session is None or session.mode != "hls" or not session.init_url:
             return web.Response(status=404, text="Init segment not found", headers=CORS_HEADERS)
-        self._reset_ttl(session)
+        with site_request_context(session.site_key):
+            self._reset_ttl(session)
 
-        if session.init_bytes is None:
-            session.init_bytes = await self._fetch_bytes(session, session.init_url, timeout=15.0)
+            if session.init_bytes is None:
+                try:
+                    session.init_bytes = await self._fetch_bytes(session, session.init_url)
+                except web.HTTPException:
+                    raise
+                except Exception as exc:
+                    return web.Response(
+                        status=502,
+                        text=f"Init segment fetch failed: {exc}",
+                        headers=CORS_HEADERS,
+                    )
 
-        return web.Response(
-            status=200,
-            body=session.init_bytes,
-            headers={
-                **CORS_HEADERS,
-                "Content-Type": "video/mp4",
-                "Content-Length": str(len(session.init_bytes)),
-                "Cache-Control": "no-store",
-            },
-        )
+            return web.Response(
+                status=200,
+                body=session.init_bytes,
+                headers={
+                    **CORS_HEADERS,
+                    "Content-Type": "video/mp4",
+                    "Content-Length": str(len(session.init_bytes)),
+                    "Cache-Control": "no-store",
+                },
+            )
 
     @staticmethod
     def _build_head_response_headers(upstream: Any, status: int) -> Dict[str, str]:
@@ -661,93 +725,94 @@ class PreviewProxyManager:
         session = self._sessions.get(token)
         if session is None or session.mode != "direct" or not session.direct_url:
             return web.Response(status=404, text="Direct preview session not found", headers=CORS_HEADERS)
-        self._reset_ttl(session)
+        with site_request_context(session.site_key):
+            self._reset_ttl(session)
 
-        is_head = request.method == "HEAD"
-        range_hdr = "bytes=0-0" if is_head else request.headers.get("Range")
+            is_head = request.method == "HEAD"
+            range_hdr = "bytes=0-0" if is_head else request.headers.get("Range")
 
-        retried = False
-        upstream = None
-        try:
-            while True:
-                target_url = session.direct_url
-                failed_url: Optional[str] = None
-                status = 502
-                async with bulk_qos.preview_fetch():
-                    async with host_limiter.acquire(target_url, site_key=session.site_key):
-                        hdrs, cookies = self._build_headers(session, target_url)
-                        if range_hdr:
-                            hdrs["Range"] = range_hdr
-                        upstream = await interactive_pool.get(
-                            target_url,
-                            headers=hdrs,
-                            cookies=cookies,
-                            timeout=20.0,
-                            stream=True,
-                        )
-                        status = getattr(upstream, "status_code", 502)
-                        if (
-                            status in (403, 410)
-                            and not retried
-                            and session.resolve_fn is not None
-                            and session.page_url
-                        ):
-                            failed_url = target_url
-                            await upstream.aclose()
-                            upstream = None
-                        else:
-                            if status in (429, 503):
-                                host_limiter.record_throttle(target_url, status, site_key=session.site_key)
-                                return web.Response(status=status, text=f"Upstream HTTP {status}", headers=CORS_HEADERS)
-                            if status >= 400:
-                                return web.Response(status=status, text=f"Upstream HTTP {status}", headers=CORS_HEADERS)
+            retried = False
+            upstream = None
+            try:
+                while True:
+                    target_url = session.direct_url
+                    failed_url: Optional[str] = None
+                    status = 502
+                    async with bulk_qos.preview_fetch():
+                        async with host_limiter.acquire(target_url, site_key=session.site_key):
+                            hdrs, cookies = self._build_headers(session, target_url)
+                            if range_hdr:
+                                hdrs["Range"] = range_hdr
+                            upstream = await interactive_pool.get(
+                                target_url,
+                                headers=hdrs,
+                                cookies=cookies,
+                                timeout=20.0,
+                                stream=True,
+                            )
+                            status = getattr(upstream, "status_code", 502)
+                            if (
+                                status in (403, 410)
+                                and not retried
+                                and session.resolve_fn is not None
+                                and session.page_url
+                            ):
+                                failed_url = target_url
+                                await upstream.aclose()
+                                upstream = None
+                            else:
+                                if status in (429, 503):
+                                    host_limiter.record_throttle(target_url, status, site_key=session.site_key)
+                                    return web.Response(status=status, text=f"Upstream HTTP {status}", headers=CORS_HEADERS)
+                                if status >= 400:
+                                    return web.Response(status=status, text=f"Upstream HTTP {status}", headers=CORS_HEADERS)
 
-                            if is_head:
-                                resp_headers = self._build_head_response_headers(upstream, status)
+                                if is_head:
+                                    resp_headers = self._build_head_response_headers(upstream, status)
+                                    host_limiter.record_success(target_url, site_key=session.site_key)
+                                    return web.Response(status=200, headers=resp_headers)
+
+                                resp_headers = {
+                                    **CORS_HEADERS,
+                                    "Content-Type": upstream.headers.get("content-type", "video/mp4"),
+                                    "Accept-Ranges": upstream.headers.get("accept-ranges", "bytes"),
+                                    "Cache-Control": "no-store",
+                                }
+                                for h_key, h_out in (("content-range", "Content-Range"), ("content-length", "Content-Length")):
+                                    val = upstream.headers.get(h_key)
+                                    if val:
+                                        resp_headers[h_out] = val
+
+                                resp = web.StreamResponse(status=status, headers=resp_headers)
+                                await resp.prepare(request)
+                                async for chunk in upstream.aiter_content(chunk_size=32768):
+                                    if session.closed:
+                                        break
+                                    if not chunk:
+                                        continue
+                                    self._reset_ttl(session)
+                                    await resp.write(chunk)
+                                if not session.closed:
+                                    await resp.write_eof()
                                 host_limiter.record_success(target_url, site_key=session.site_key)
-                                return web.Response(status=200, headers=resp_headers)
+                                return resp
 
-                            resp_headers = {
-                                **CORS_HEADERS,
-                                "Content-Type": upstream.headers.get("content-type", "video/mp4"),
-                                "Accept-Ranges": upstream.headers.get("accept-ranges", "bytes"),
-                                "Cache-Control": "no-store",
-                            }
-                            for h_key, h_out in (("content-range", "Content-Range"), ("content-length", "Content-Length")):
-                                val = upstream.headers.get(h_key)
-                                if val:
-                                    resp_headers[h_out] = val
-
-                            resp = web.StreamResponse(status=status, headers=resp_headers)
-                            await resp.prepare(request)
-                            async for chunk in upstream.aiter_content(chunk_size=32768):
-                                if session.closed:
-                                    break
-                                if not chunk:
-                                    continue
-                                self._reset_ttl(session)
-                                await resp.write(chunk)
-                            if not session.closed:
-                                await resp.write_eof()
-                            host_limiter.record_success(target_url, site_key=session.site_key)
-                            return resp
-
-                if failed_url is not None:
-                    retried = True
-                    refreshed = await self._refresh_direct_url(session, failed_url)
-                    if not refreshed:
-                        return web.Response(status=status, text=f"Upstream HTTP {status}", headers=CORS_HEADERS)
-                    continue
-        except (asyncio.CancelledError, ConnectionResetError):
-            raise
-        except Exception as exc:
-            return web.Response(status=502, text=str(exc), headers=CORS_HEADERS)
-        finally:
-            if upstream is not None:
-                try:
-                    await upstream.aclose()
-                except Exception:
-                    pass
+                    if failed_url is not None:
+                        retried = True
+                        refreshed = await self._refresh_direct_url(session, failed_url)
+                        if not refreshed:
+                            return web.Response(status=status, text=f"Upstream HTTP {status}", headers=CORS_HEADERS)
+                        continue
+            except (asyncio.CancelledError, ConnectionResetError):
+                raise
+            except Exception as exc:
+                return web.Response(status=502, text=str(exc), headers=CORS_HEADERS)
+            finally:
+                if upstream is not None:
+                    try:
+                        await upstream.aclose()
+                    except Exception:
+                        pass
 
     def register_routes(self, app: web.Application) -> None:
         app.router.add_route("OPTIONS", "/preview/{token}/{tail:.*}", self.handle_options)
