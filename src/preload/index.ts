@@ -20,6 +20,7 @@ import type {
   SidecarStatus,
   SiteInfo,
   SiteProbeResult,
+  SuggestedVideosResult,
   TelemetryBatch,
   UpdateCheckResult,
   VpnLocation,
@@ -90,6 +91,10 @@ const api = {
   }): Promise<BrowseResult> => ipcRenderer.invoke('browse:fetch', args),
   searchVideos: (args: { site: string; query: string; page?: number }): Promise<SearchResult> =>
     ipcRenderer.invoke('search:query', args),
+  getSuggestedVideos: (args: {
+    url: string;
+    forceRefresh?: boolean;
+  }): Promise<SuggestedVideosResult> => ipcRenderer.invoke('videos:suggested', args),
 
   listBookmarks: (args?: { limit?: number; offset?: number }): Promise<BookmarkSummary[]> =>
     ipcRenderer.invoke('bookmarks:list', args),

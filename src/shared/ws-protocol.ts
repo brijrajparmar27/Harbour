@@ -81,6 +81,7 @@ export type SidecarCommand =
   | { id: string; cmd: 'browse'; site: string; url: string; page: number }
   | { id: string; cmd: 'search'; site: string; query: string; page: number }
   | { id: string; cmd: 'metadata'; url: string }
+  | { id: string; cmd: 'suggested'; url: string; force_refresh?: boolean }
   | { id: string; cmd: 'resolve'; url: string; resolution_pref: string }
   | { id: string; cmd: 'download.start'; job: DownloadStartSpec }
   | { id: string; cmd: 'download.pause'; job_id: string }

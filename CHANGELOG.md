@@ -1,5 +1,23 @@
 # Changelog
 
+## What's Changed in v0.5
+
+### Custom Video Player & Mini Player
+- **Custom HTML5/HLS Video Player**: Replaced the basic `<video>` player with `CustomVideoPlayer`, featuring buffered range visualization, remaining/elapsed time toggle, multi-level HLS quality selection (`Auto` and discrete resolutions), and automatic stall/media recovery.
+- **Timeline Hover Frame Previews**: Added on-demand offscreen frame capture on timeline hover and scrubbing with quantized LRU caching so you can visually preview scenes while seeking.
+- **Quick-Scrub Strip & Seek HUD**: Added one-click jump buttons (`-15m`, `-5m`, `-1m`, `-10s` / `+10s`, `+1m`, `+5m`, `+15m`), keyboard shortcuts, and a transient seek feedback HUD.
+- **Theater Mode & Persistent Mini Player**: Added Theater Mode (`T`), Fullscreen (`F`), and a draggable in-app Mini Player (`I`) that stays alive while navigating across Home, category feeds, Albums, Downloads, and Settings.
+
+### Watch Page Redesign & Up Next Rail
+- **Two-Column Watch Layout**: Redesigned `VideoPlayerPage` with a primary player/info view, expandable description box (cast, studio, director, series, release date, views, code, and tags), live download progress/cancel/retry controls, and external player handoff.
+- **Up Next Suggested Videos**: Added a suggested videos sidebar with skeleton loading, hover quick-bookmark and quick-download actions, persisted **Autoplay** toggle, **Previous** video navigation history, manual refresh, and inline VPN-block retry prompts.
+
+### Sidecar Suggested Fetcher & Test Coverage
+- **Watch-Page Suggested & Metadata API**: Added `sidecar/sites/suggested_fetcher.py`, the `suggested` sidecar WebSocket command, and the `videos:suggested` IPC handler with TTL caching, in-flight request deduplication, and mirror-aware canonicalization across supported platforms.
+- **New Automated Tests**: Added `sidecar/tests/test_suggested_fetcher.py` covering mirror deduplication, self-exclusion, metadata extraction, and platform watch-page parsers.
+
+---
+
 ## What's Changed in v0.4
 
 ### Per-Site Split-Routing VPN

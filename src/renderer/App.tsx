@@ -133,6 +133,7 @@ export function App(): React.ReactElement {
 
   const [downloads, setDownloads] = useState<DownloadSummary[]>([]);
   const [previewVideo, setPreviewVideo] = useState<VideoCard | null>(null);
+  const [playerMinimized, setPlayerMinimized] = useState(false);
   const [homeResetNonce, setHomeResetNonce] = useState(0);
 
   const [showSplash, setShowSplash] = useState(true);
@@ -557,6 +558,7 @@ export function App(): React.ReactElement {
 
   const handleOpenVideo = useCallback(
     async (item: VideoCard) => {
+      setPlayerMinimized(false);
       setPreviewVideo(item);
       await window.api.recordHistory({
         url: item.url,
@@ -734,13 +736,17 @@ export function App(): React.ReactElement {
   tabRef.current = tab;
   const settingsDirtyRef = useRef(settingsDirty);
   settingsDirtyRef.current = settingsDirty;
+  const playerMinimizedRef = useRef(playerMinimized);
+  playerMinimizedRef.current = playerMinimized;
 
   const handleSidebarNav = useCallback((id: NavTab) => {
     if (tabRef.current === 'settings' && id !== 'settings' && settingsDirtyRef.current) {
       setPendingNavTab(id);
       return;
     }
-    setPreviewVideo(null);
+    if (!playerMinimizedRef.current) {
+      setPreviewVideo(null);
+    }
     if (tabRef.current === id) {
       if (id === 'jav' || id === 'hentai' || id === 'classic' || id === 'desi' || id === 'extreme') {
         setTabStates((prev) => ({
@@ -862,16 +868,25 @@ export function App(): React.ReactElement {
             <VideoPlayerPage
               video={previewVideo}
               bookmarked={bookmarkedUrls.has(previewVideo.url)}
+              bookmarkedUrls={bookmarkedUrls}
+              downloadsByUrl={downloadsByUrl}
               sites={allSites}
               vpnSites={vpnSites}
+              minimized={playerMinimized}
+              onMinimizedChange={setPlayerMinimized}
               onPromptVpn={setVpnPrompt}
               onToggleBookmark={(item) => void handleToggleBookmark(item)}
               onDownload={(item) => void handleDownloadVideo(item)}
-              onClose={() => setPreviewVideo(null)}
+              onCancelDownload={(d) => void handleCancelDownload(d)}
+              onSelectVideo={(item) => void handleOpenVideo(item)}
+              onClose={() => {
+                setPreviewVideo(null);
+                setPlayerMinimized(false);
+              }}
             />
           )}
 
-          {tab === 'home' && !previewVideo && (
+          {tab === 'home' && (!previewVideo || playerMinimized) && (
             <HomeView
               bookmarkedUrls={bookmarkedUrls}
               downloadsByUrl={downloadsByUrl}
@@ -886,7 +901,7 @@ export function App(): React.ReactElement {
           {(tab === 'jav' || tab === 'hentai' || tab === 'classic' || tab === 'desi' || tab === 'extreme') && (
             <div
               style={{
-                display: previewVideo ? 'none' : 'flex',
+                display: previewVideo && !playerMinimized ? 'none' : 'flex',
                 flex: 1,
                 flexDirection: 'column',
                 minHeight: 0,
@@ -910,7 +925,7 @@ export function App(): React.ReactElement {
                 onVerifyCf={(sKey) => void handleVerifyCfSite(sKey)}
                 onVerifyAllCf={(sKeys) => void handleVerifyCategoryCf(tab, sKeys)}
                 sidecarReady={sidecarReady}
-                isActive={!previewVideo}
+                isActive={!previewVideo || playerMinimized}
                 state={tabStates[tab]}
                 onStateChange={handleCategoryStateChange}
                 bookmarkedUrls={bookmarkedUrls}
@@ -930,7 +945,7 @@ export function App(): React.ReactElement {
           {!disabledCategoriesSet.has('albums') && (
             <div
               style={{
-                display: tab === 'albums' && !previewVideo ? 'flex' : 'none',
+                display: tab === 'albums' && (!previewVideo || playerMinimized) ? 'flex' : 'none',
                 flex: 1,
                 flexDirection: 'column',
                 minHeight: 0,
@@ -949,7 +964,7 @@ export function App(): React.ReactElement {
                 onVerifyCf={(sKey) => void handleVerifyCfSite(sKey)}
                 onVerifyAllCf={(sKeys) => void handleVerifyCategoryCf('albums', sKeys)}
                 sidecarReady={sidecarReady}
-                isActive={tab === 'albums' && !previewVideo}
+                isActive={tab === 'albums' && (!previewVideo || playerMinimized)}
                 state={albumTabState}
                 onStateChange={setAlbumTabState}
                 downloadsByUrl={downloadsByUrl}
@@ -963,7 +978,7 @@ export function App(): React.ReactElement {
             </div>
           )}
 
-          {tab === 'downloads' && !previewVideo && (
+          {tab === 'downloads' && (!previewVideo || playerMinimized) && (
             <DownloadsPage
               downloads={downloads}
               sites={allSites}
@@ -974,7 +989,7 @@ export function App(): React.ReactElement {
             />
           )}
 
-          {tab === 'settings' && !previewVideo && (
+          {tab === 'settings' && (!previewVideo || playerMinimized) && (
             <SettingsPage
               onDirtyChange={setSettingsDirty}
               pendingNavTab={pendingNavTab}
@@ -982,7 +997,9 @@ export function App(): React.ReactElement {
               onConfirmLeave={(targetTab) => {
                 setPendingNavTab(null);
                 setSettingsDirty(false);
-                setPreviewVideo(null);
+                if (!playerMinimized) {
+                  setPreviewVideo(null);
+                }
                 setTab(targetTab);
               }}
               vpnState={vpnState}

@@ -91,6 +91,28 @@ export interface SearchResult {
   has_more: boolean;
 }
 
+export interface VideoWatchMetadata {
+  title?: string;
+  thumbnail?: string;
+  duration?: string;
+  release_date?: string;
+  director?: string;
+  studio?: string;
+  series?: string;
+  actress?: string[];
+  tags?: string[];
+  views?: string;
+  author?: string;
+  code?: string;
+}
+
+export interface SuggestedVideosResult {
+  url: string;
+  site_key: string;
+  items: VideoCard[];
+  metadata?: VideoWatchMetadata;
+}
+
 export interface BookmarkSummary {
   url: string;
   site_name: string;

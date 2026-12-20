@@ -17,6 +17,7 @@ import type {
   SidecarStatus,
   SiteInfo,
   SiteProbeResult,
+  SuggestedVideosResult,
   UpdateCheckResult,
   VideoCard,
   VpnLocation,
@@ -446,6 +447,39 @@ function registerIpcHandlers(): void {
       return {
         ...res,
         items: res.items.map((item) => mapCardThumb(item, site)),
+      };
+    }
+  );
+
+  ipcMain.handle(
+    'videos:suggested',
+    async (
+      _event,
+      args: { url: string; forceRefresh?: boolean }
+    ): Promise<SuggestedVideosResult> => {
+      if (!supervisor) throw new Error('Sidecar supervisor not initialized');
+      if (!supervisor.getWsClient().isConnected()) {
+        throw new Error('Sidecar is not ready');
+      }
+      const targetUrl = (args.url || '').trim();
+      if (!targetUrl) {
+        return { url: '', site_key: '', items: [], metadata: {} };
+      }
+      const siteKey = siteRegistry.siteKeyFromUrl(targetUrl) || '';
+      const isVpn = Boolean(siteKey && vpnManager?.isSiteEnabled(siteKey));
+      const res = await runWithCfRetry(targetUrl, () =>
+        supervisor!.getWsClient().sendCommand<SuggestedVideosResult>(
+          {
+            cmd: 'suggested',
+            url: targetUrl,
+            force_refresh: Boolean(args.forceRefresh),
+          },
+          isVpn ? 45_000 : 25_000
+        )
+      );
+      return {
+        ...res,
+        items: (res.items || []).map((item) => mapCardThumb(item, res.site_key || siteKey)),
       };
     }
   );

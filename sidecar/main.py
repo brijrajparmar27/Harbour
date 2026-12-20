@@ -37,6 +37,7 @@ from sites.crawler_utils import (
 )
 from sites.metadata_fetcher import fetch_metadata
 from sites.registry import SITE_META, browse_site, get_categories, probe_site, search_site
+from sites.suggested_fetcher import fetch_suggested
 
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
@@ -274,6 +275,12 @@ async def _handle_ws_command(ws: web.WebSocketResponse, payload: Dict[str, Any])
             url = str(payload.get("url") or "")
             with site_request_context(site_key_from_url(url)):
                 data = await fetch_metadata(url)
+            await _send_ok(data)
+        elif cmd == "suggested":
+            url = str(payload.get("url") or "")
+            force_refresh = bool(payload.get("force_refresh", False))
+            with site_request_context(site_key_from_url(url)):
+                data = await fetch_suggested(url, force_refresh=force_refresh)
             await _send_ok(data)
         elif cmd == "resolve":
             url = str(payload.get("url") or "")
